@@ -22,6 +22,7 @@ import { join } from 'node:path';
 import type { McpStateServerInfo, McpStateToolDefinition } from './mcpState';
 import type { LLMTool } from '../llm/types';
 import { findToolByAlias } from './toolRegistry';
+import { compareTextByCodepoint } from './deterministicOrder';
 
 /** 截断后缀 — 实测原文,长度 15 */
 const TRUNCATION_SUFFIX = '... [truncated]';
@@ -68,7 +69,7 @@ const DYNAMIC_TOOL_CONCISE_CONTEXT: Record<string, string> = {
 };
 
 export function buildCursorNamespaceDescription(tools: CursorDynamicToolDefinition[]): string {
-    const instructions = tools.flatMap(tool => tool.conciseStaticContext
+    const instructions = [...tools].sort((left, right) => compareTextByCodepoint(left.tool, right.tool)).flatMap(tool => tool.conciseStaticContext
         ? [`- ${tool.tool}: ${tool.conciseStaticContext}`]
         : []);
     return instructions.length === 0
@@ -95,7 +96,7 @@ function normalizeDynamicBuiltinSchema(value: unknown): unknown {
     if (!value || typeof value !== 'object')
         return value;
     return Object.fromEntries(
-        Object.entries(value as Record<string, unknown>).map(([key, nested]) => {
+        Object.entries(value as Record<string, unknown>).sort(([left], [right]) => compareTextByCodepoint(left, right)).map(([key, nested]) => {
             if (key === 'type' && typeof nested === 'string'
                 && ['OBJECT', 'STRING', 'NUMBER', 'INTEGER', 'BOOLEAN', 'ARRAY', 'NULL'].includes(nested)) {
                 return [key, nested.toLowerCase()];
@@ -128,7 +129,7 @@ export function partitionCursorBuiltinTools(
                 : {}),
         });
     }
-    dynamicTools.sort((left, right) => left.tool.localeCompare(right.tool));
+    dynamicTools.sort((left, right) => compareTextByCodepoint(left.tool, right.tool));
     return { staticTools, dynamicTools };
 }
 
@@ -138,7 +139,7 @@ export function contextualizeDynamicMetaTools(
 ): LLMTool[] {
     if (dynamicTools.length === 0)
         return tools;
-    const names = dynamicTools.map(tool => tool.tool).join(', ');
+    const names = dynamicTools.map(tool => tool.tool).sort(compareTextByCodepoint).join(', ');
     return tools.map((tool) => {
         if (tool.name === 'GetDynamicTools') {
             return {
@@ -334,7 +335,7 @@ export function renderDynamicToolsResult(
         }
         const scope = (namespace ? namespaces.filter(n => n.name === namespace) : namespaces)
             .slice()
-            .sort((a, b) => a.name.localeCompare(b.name));
+            .sort((leftNamespace, rightNamespace) => compareTextByCodepoint(leftNamespace.name, rightNamespace.name));
         const matches: Array<Record<string, unknown>> = [];
         for (const ns of scope) {
             const namespaceMatches = regex.test(ns.name);
@@ -353,7 +354,7 @@ export function renderDynamicToolsResult(
                         : {}),
                 });
             }
-            for (const t of [...ns.tools].sort((a, b) => a.tool.localeCompare(b.tool))) {
+            for (const t of [...ns.tools].sort((leftTool, rightTool) => compareTextByCodepoint(leftTool.tool, rightTool.tool))) {
                 // 正常 ready tool match 不重复附状态;异常 namespace 才携带状态。
                 // 当 namespace 名本身命中时,状态已在上方 namespace-only entry 中。
                 if (regex.test(t.tool) || namespaceMatches) {
@@ -403,7 +404,9 @@ export function renderDynamicToolsResult(
             mode: 'namespace',
             namespace,
             ...namespaceMeta(ns),
-            tools: [...ns.tools].sort((a, b) => a.tool.localeCompare(b.tool)).map(fullTool),
+            tools: [...ns.tools]
+                .sort((leftTool, rightTool) => compareTextByCodepoint(leftTool.tool, rightTool.tool))
+                .map(fullTool),
         };
     }
 
@@ -411,11 +414,13 @@ export function renderDynamicToolsResult(
     return {
         mode: 'catalog',
         namespaces: [...namespaces]
-            .sort((a, b) => a.name.localeCompare(b.name))
+            .sort((leftNamespace, rightNamespace) => compareTextByCodepoint(leftNamespace.name, rightNamespace.name))
             .map(ns => ({
                 namespace: ns.name,
                 ...namespaceMeta(ns, 'short'),
-                tools: [...ns.tools].sort((a, b) => a.tool.localeCompare(b.tool)).map(slimTool),
+                tools: [...ns.tools]
+                    .sort((leftTool, rightTool) => compareTextByCodepoint(leftTool.tool, rightTool.tool))
+                    .map(slimTool),
             })),
     };
 }
@@ -510,7 +515,12 @@ export function buildDynamicToolCatalogEntries(parsed: {
             source: 'cursor',
         });
     }
-    return entries;
+    return entries
+        .map(entry => ({
+            ...entry,
+            toolNames: [...new Set(entry.toolNames)].sort(compareTextByCodepoint),
+        }))
+        .sort((left, right) => compareTextByCodepoint(left.serverIdentifier, right.serverIdentifier));
 }
 
 export function buildDynamicToolsSection(
@@ -568,6 +578,39 @@ Available dynamic tool namespaces:
 ${entries.join('\n')}
 </dynamic_tool_namespaces>${authNote}
 </dynamic_tools>`;
+}
+
+export function extractCursorDynamicToolNamesFromSystemPrompt(systemPrompt: string): string[] | undefined {
+    for (const namespaceMatch of systemPrompt.matchAll(/<namespace\s+([^>]*?)\s*\/>/g)) {
+        const namespaceAttributes = namespaceMatch[1] ?? '';
+        const namespaceName = namespaceAttributes.match(/\bname="([^"]*)"/)?.[1];
+        const namespaceSource = namespaceAttributes.match(/\bsource="([^"]*)"/)?.[1];
+        if (namespaceName !== CURSOR_DYNAMIC_NAMESPACE || namespaceSource !== 'cursor')
+            continue;
+
+        const serializedToolNames = namespaceAttributes.match(/\btools="([^"]*)"/)?.[1] ?? '';
+        return serializedToolNames
+            .split(',')
+            .map(toolName => toolName.trim())
+            .filter(toolName => toolName.length > 0)
+            .sort(compareTextByCodepoint);
+    }
+    return undefined;
+}
+
+export function systemPromptIncludesMcpAuthTool(systemPrompt: string): boolean {
+    if (systemPrompt.includes('If an MCP-backed namespace requires authentication'))
+        return true;
+    for (const namespaceMatch of systemPrompt.matchAll(/<namespace\s+([^>]*?)\s*\/>/g)) {
+        const namespaceAttributes = namespaceMatch[1] ?? '';
+        const namespaceSource = namespaceAttributes.match(/\bsource="([^"]*)"/)?.[1];
+        if (namespaceSource !== 'mcp')
+            continue;
+        const serializedToolNames = namespaceAttributes.match(/\btools="([^"]*)"/)?.[1] ?? '';
+        if (serializedToolNames.split(',').some(toolName => toolName.trim() === MCP_AUTH_TOOL.tool))
+            return true;
+    }
+    return false;
 }
 
 function escapeXmlAttr(s: string): string {

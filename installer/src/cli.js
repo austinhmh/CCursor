@@ -23,12 +23,18 @@ async function update() {
 
 const command = process.argv[2];
 
+async function runStatus() {
+  const ready = await status();
+  if (!ready)
+    process.exitCode = 1;
+}
+
 const commands = {
   install,
   uninstall,
   update,
   upgrade: update,
-  status,
+  status: runStatus,
   check,
   'local-mode': async () => {
     const info = msg => console.log(`\x1b[34m[>]\x1b[0m ${msg}`);

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { LLMContentBlock, LLMProvider, LLMMessage, LLMStreamRequest, LLMTool, LLMToolResultBlock } from './types';
 import type { ProviderEntry, ProviderType } from '../../data/defaults';
 import { AnthropicProvider } from './anthropic';
@@ -21,6 +22,12 @@ import {
 import type { SemanticTurn } from './semanticConversation';
 import { llmMessageToStoredMessage } from './storedTranscript';
 import { filterToolsForMode } from '../agent/toolkit/types';
+import {
+    buildPromptCacheKey,
+    PROMPT_SCHEMA_EPOCH,
+    type PrefixRelation,
+    type RequestPurpose,
+} from '../agent/promptCacheContinuity';
 
 export interface PreparedProviderConversation {
     normalizedMessages: LLMMessage[];
@@ -30,6 +37,27 @@ export interface PreparedProviderConversation {
 export interface PreparedProviderRequest {
     conversation: PreparedProviderConversation;
     request: LLMStreamRequest;
+}
+
+export interface PrepareProviderRequestOptions {
+    messages: LLMMessage[];
+    conversationId: string;
+    requestPurpose?: RequestPurpose;
+    historyPrefixRelation?: PrefixRelation;
+    extraTools?: LLMTool[];
+    maxTokens?: number;
+    mode?: string;
+    thinkingOverride?: {
+        thinking?: boolean;
+        level?: string;
+        budget?: number;
+    };
+    isSubagent?: boolean;
+    fastOverride?: boolean;
+    disabledTools?: Set<string>;
+    contextTokenLimitOverride?: number;
+    builtinToolsOverride?: LLMTool[];
+    providerToolsOverride?: LLMTool[];
 }
 
 export interface ProviderRoundTransition {
@@ -51,7 +79,7 @@ export interface ProviderRoundContext {
 }
 
 export interface ProviderRuntime {
-    provider: LLMProvider;
+    providerName: string;
     stateStrategy: ProviderStateStrategy;
     conversationCodec: ProviderConversationCodec;
     promptProfile: ProviderPromptProfile;
@@ -60,7 +88,13 @@ export interface ProviderRuntime {
     thinking: boolean;
     contextTokenLimit: number;
     prepareConversation(messages: LLMMessage[]): PreparedProviderConversation;
-    prepareStreamRequest(messages: LLMMessage[], extraTools?: LLMTool[], maxTokens?: number, mode?: string, thinkingOverride?: { thinking?: boolean, level?: string, budget?: number }, conversationId?: string, isSubagent?: boolean, fastOverride?: boolean, disabledTools?: Set<string>, contextTokenLimitOverride?: number, builtinToolsOverride?: LLMTool[]): PreparedProviderRequest;
+    prepareStreamRequest(options: PrepareProviderRequestOptions): PreparedProviderRequest;
+    prepareCompactionRequest(options: {
+        historyMessages: LLMMessage[];
+        summaryInstruction: string;
+        conversationTemplate: PreparedProviderRequest;
+    }): PreparedProviderRequest;
+    streamPreparedRequest(preparedRequest: PreparedProviderRequest): AsyncIterable<import('./types').LLMStreamEvent>;
     /** 模型配置的最大输出 token 数 */
     maxOutputTokens: number;
     listRuntimeTools(extraTools?: LLMTool[], mode?: string, isSubagent?: boolean, disabledTools?: Set<string>, builtinToolsOverride?: LLMTool[]): LLMTool[];
@@ -126,12 +160,32 @@ function syntheticProviderEntry(type: ProviderType): ProviderEntry {
     };
 }
 
+function resolvePromptCacheOptions(
+    provider: ProviderType,
+    model: string,
+): LLMStreamRequest['promptCacheOptions'] {
+    if (provider !== 'openai-responses')
+        return undefined;
+
+    const versionMatch = /^gpt-(\d+)(?:\.(\d+))?(?:-|$)/i.exec(model);
+    if (!versionMatch)
+        return undefined;
+    const majorVersion = Number(versionMatch[1]);
+    const minorVersion = Number(versionMatch[2] ?? 0);
+    const supportsMinimumCacheLifetime = majorVersion > 5
+        || (majorVersion === 5 && minorVersion >= 6);
+    return supportsMinimumCacheLifetime
+        ? { mode: 'implicit', ttl: '30m' }
+        : undefined;
+}
+
 export function resolveProviderRuntime(modelId: string): ProviderRuntime {
     const resolved = resolveModel(modelId);
     const promptProfile = resolvePromptProfile(modelId);
     const conversationCodec = getConversationCodec(resolved.provider);
     const stateStrategy = getStateStrategy(resolved.provider);
     const providerEntry = resolved.providerEntry ?? syntheticProviderEntry(resolved.provider);
+    const provider = getProviderForEntry(providerEntry);
     const prepareConversation = (messages: LLMMessage[]): PreparedProviderConversation => {
         const normalizedMessages = conversationCodec.normalizeMessages(messages);
         return {
@@ -148,7 +202,7 @@ export function resolveProviderRuntime(modelId: string): ProviderRuntime {
         return mode ? filterToolsForMode(all, mode, isSubagent) : all;
     };
     return {
-        provider: getProviderForEntry(providerEntry),
+        providerName: provider.name,
         stateStrategy,
         conversationCodec,
         promptProfile,
@@ -158,7 +212,23 @@ export function resolveProviderRuntime(modelId: string): ProviderRuntime {
         maxOutputTokens: resolved.maxOutputTokens,
         contextTokenLimit: resolved.contextTokenLimit,
         prepareConversation,
-        prepareStreamRequest(messages: LLMMessage[], extraTools: LLMTool[] = [], maxTokens = resolved.noMaxTokens ? undefined : resolved.maxOutputTokens, mode?: string, thinkingOverride?: { thinking?: boolean, level?: string, budget?: number }, conversationId?: string, isSubagent = false, fastOverride?: boolean, disabledTools?: Set<string>, contextTokenLimitOverride?: number, builtinToolsOverride?: LLMTool[]): PreparedProviderRequest {
+        prepareStreamRequest(options: PrepareProviderRequestOptions): PreparedProviderRequest {
+            const {
+                messages,
+                conversationId,
+                requestPurpose = 'conversation',
+                historyPrefixRelation,
+                extraTools = [],
+                maxTokens = resolved.noMaxTokens ? undefined : resolved.maxOutputTokens,
+                mode,
+                thinkingOverride,
+                isSubagent = false,
+                fastOverride,
+                disabledTools,
+                contextTokenLimitOverride,
+                builtinToolsOverride,
+                providerToolsOverride,
+            } = options;
             const conversation = prepareConversation(messages);
             // 客户端运行时参数覆盖静态配置 (undefined = 不覆盖, 保留 providers.json 值)
             const thinking = thinkingOverride?.thinking ?? resolved.thinking;
@@ -172,6 +242,10 @@ export function resolveProviderRuntime(modelId: string): ProviderRuntime {
             // (QS 只开 Thinking Toggle 而顶层 thinking=false 的场景), 与 UI 开 thinking 时的默认值一致
             if (thinkingOverride?.thinking === true && !thinkingLevel && !thinkingBudgetTokens) {
                 thinkingLevel = resolved.provider === 'anthropic' ? 'high' : 'medium';
+            }
+            if (!thinking) {
+                thinkingLevel = undefined;
+                thinkingBudgetTokens = undefined;
             }
             // 后端校验: thinking 配置合规性
             if (thinking) {
@@ -212,6 +286,7 @@ export function resolveProviderRuntime(modelId: string): ProviderRuntime {
                 ? (effectiveFast ? 'priority' as const : undefined)
                 : resolved.serviceTier
             const effectiveContextLimit = contextTokenLimitOverride ?? resolved.contextTokenLimit
+            const promptCacheOptions = resolvePromptCacheOptions(resolved.provider, resolved.apiModel)
             const anthropicBetas = (() => {
               if (resolved.provider !== 'anthropic')
                 return resolved.anthropicBetas ? [...resolved.anthropicBetas] : []
@@ -226,22 +301,76 @@ export function resolveProviderRuntime(modelId: string): ProviderRuntime {
                 base.push('context-1m-2025-08-07')
               return base
             })()
+            const runtimeTools = providerToolsOverride
+                ? structuredClone(providerToolsOverride)
+                : listRuntimeTools(
+                    extraTools,
+                    mode,
+                    isSubagent,
+                    disabledTools,
+                    builtinToolsOverride,
+                );
+            const promptSurfaceHash = createHash('sha256').update(JSON.stringify({
+                leadingMessages: conversation.normalizedMessages.slice(0, 2),
+                tools: runtimeTools,
+                thinking,
+                thinkingLevel,
+                thinkingBudgetTokens,
+                serviceTier,
+                promptCacheOptions,
+                anthropicBetas,
+            })).digest('base64url');
 
             return {
                 conversation,
                 request: {
                     model: resolved.apiModel,
                     messages: conversation.normalizedMessages,
-                    tools: listRuntimeTools(extraTools, mode, isSubagent, disabledTools, builtinToolsOverride),
+                    tools: runtimeTools,
                     thinking,
                     thinkingLevel,
                     thinkingBudgetTokens,
                     maxTokens,
-                    conversationId,
+                    promptCacheKey: buildPromptCacheKey(conversationId),
+                    ...(promptCacheOptions ? { promptCacheOptions } : {}),
+                    requestPurpose,
+                    promptSchemaEpoch: PROMPT_SCHEMA_EPOCH,
+                    historyPrefixRelation,
+                    promptSurfaceHash,
                     ...(serviceTier ? { serviceTier } : {}),
                     ...(anthropicBetas.length ? { anthropicBetas } : {}),
                 },
             };
+        },
+        prepareCompactionRequest(options): PreparedProviderRequest {
+            const summaryMessage: LLMMessage = {
+                role: 'user',
+                content: options.summaryInstruction,
+                providerOptions: {
+                    cursor: {
+                        messageKind: 'compaction-instruction',
+                        formatVersion: 1,
+                        promptSchemaEpoch: PROMPT_SCHEMA_EPOCH,
+                        requestPurpose: 'compaction',
+                    },
+                },
+            };
+            const conversation = prepareConversation([
+                ...options.historyMessages,
+                summaryMessage,
+            ]);
+            return {
+                conversation,
+                request: {
+                    ...options.conversationTemplate.request,
+                    messages: conversation.normalizedMessages,
+                    requestPurpose: 'compaction',
+                    historyPrefixRelation: 'append-only',
+                },
+            };
+        },
+        streamPreparedRequest(preparedRequest): AsyncIterable<import('./types').LLMStreamEvent> {
+            return provider.stream(preparedRequest.request);
         },
         listRuntimeTools,
         createRoundContext(): ProviderRoundContext {

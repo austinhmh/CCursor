@@ -1,17 +1,17 @@
-import { createHash } from 'crypto';
 import { create, toBinary } from '@bufbuild/protobuf';
 import { ConversationSummaryArchiveSchema } from '../../gen/agent_v1_pb';
 import { cacheBlob } from './blobStore';
-import { encodeBlob } from './blob';
+import { blobIdToWireBytes, encodeBinaryBlob, encodeBlob } from './blob';
 import {
     COMPACTION_LONG_BODY_KEEP_TAIL,
     COMPACTION_LONG_BODY_THRESHOLD,
     COMPACTION_MEDIUM_BODY_KEEP_TAIL,
     COMPACTION_MEDIUM_BODY_THRESHOLD,
 } from './constants';
-import type { LLMMessage } from '../llm/types';
+import type { LLMMessage, LLMTool } from '../llm/types';
 import type { HistoryEntry } from './historyManager';
-import { isPreambleUserMessage, isSummaryBlobMessage } from './historyManager';
+import { collectPrependIdentityMetadata, isPreambleUserMessage } from './historyManager';
+import { PROMPT_SCHEMA_EPOCH } from './promptCacheContinuity';
 
 export interface CompactionPlan {
     leading: HistoryEntry[];
@@ -118,30 +118,16 @@ export function planCompaction(entries: HistoryEntry[]): CompactionPlan {
         summarizeCount = Math.max(0, body.length - keepTailCount);
     }
 
-    // tool 配对完整性: 确保切分点不在 tool call/result 之间。
-    //
-    // 消息序列: assistant(tool_use:A) → tool(result:A) → assistant(tool_use:B) → tool(result:B)
-    //
-    // 如果 keepTail 以 tool role 开头, 其配对的 assistant(tool_use) 在 summarize 侧,
-    // 发给 OpenAI 时报 "No tool call found for function call output"。
-    //
-    // 同理, 如果 keepTail 以 assistant(含 tool_use) 开头, 但下一条 tool(result)
-    // 被切到 summarize 侧, assistant 的 tool_use 就没有配对结果。
-    //
-    // 修复: 向前扩展 keepTail 到最近的安全边界 (user 或无 tool_use 的 assistant)。
+    // Move the split to the beginning of a complete user/assistant/tool turn.
     while (summarizeCount > 0) {
         const first = body[summarizeCount];
         if (!first) break;
-        // keepTail 首条是 tool result → 配对的 tool_call 在 summarize 侧
-        if (first.message.role === 'tool') {
+        if (!isHumanTurnBoundary(first)) {
             summarizeCount--;
             continue;
         }
-        // keepTail 首条是 assistant 且含 tool_use → 下面的 tool result 可能被切走
-        if (first.message.role === 'assistant' && hasToolUse(first.message)) {
+        while (summarizeCount > 0 && isHistoricalContextEntry(body[summarizeCount - 1]!))
             summarizeCount--;
-            continue;
-        }
         break;
     }
 
@@ -152,47 +138,124 @@ export function planCompaction(entries: HistoryEntry[]): CompactionPlan {
     };
 }
 
-function hasToolUse(message: LLMMessage): boolean {
-    if (typeof message.content === 'string') return false;
-    return message.content.some(b => b.type === 'tool_use');
+function isHumanTurnBoundary(entry: HistoryEntry): boolean {
+    if (entry.message.role !== 'user')
+        return false;
+    if (isHistoricalContextEntry(entry))
+        return false;
+    return typeof entry.message.content === 'string'
+        || !entry.message.content.some(block => block.type === 'tool_result');
 }
 
-function encodeBinaryBlob(bytes: Uint8Array): { blobId: string; blobData: string; blobDataRaw: Uint8Array } {
-    const blobData = Buffer.from(bytes).toString('base64');
-    const blobId = createHash('sha256').update(blobData).digest('base64');
-    return { blobId, blobData, blobDataRaw: bytes };
+function isHistoricalContextEntry(entry: HistoryEntry): boolean {
+    const providerOptions = entry.raw.providerOptions;
+    if (!providerOptions || typeof providerOptions !== 'object' || Array.isArray(providerOptions))
+        return false;
+    const cursorOptions = (providerOptions as Record<string, unknown>).cursor;
+    return isHistoricalCursorMetadata(cursorOptions);
+}
+
+function isHistoricalCursorMetadata(value: unknown): boolean {
+    return !!value
+        && typeof value === 'object'
+        && !Array.isArray(value)
+        && (value as Record<string, unknown>).messageKind === 'historical-context';
 }
 
 export function createCompactionArtifacts(params: {
     plan: CompactionPlan;
     summaryText: string;
     previousSummaryArchiveIds: string[];
+    promptSupportsMcpAuth?: boolean;
+    clientSupportsDynamicProfile?: boolean;
+    providerTools?: LLMTool[];
 }): CompactionArtifacts {
+    const summarizedPrependMetadata = collectPrependIdentityMetadata(params.plan.summarizeEntries);
+    const latestPromptSnapshot = [...params.plan.leading, ...params.plan.summarizeEntries]
+        .reverse()
+        .map(entry => {
+            const providerOptions = entry.raw.providerOptions;
+            if (!providerOptions || typeof providerOptions !== 'object' || Array.isArray(providerOptions))
+                return undefined;
+            const cursorOptions = (providerOptions as Record<string, unknown>).cursor;
+            if (!cursorOptions || typeof cursorOptions !== 'object' || Array.isArray(cursorOptions))
+                return undefined;
+            return (cursorOptions as Record<string, unknown>).promptSnapshot;
+        })
+        .find(snapshot => snapshot !== undefined);
+    const latestCursorDynamicToolNames = [
+        ...params.plan.leading,
+        ...params.plan.summarizeEntries,
+        ...params.plan.keepTail,
+    ]
+        .reverse()
+        .map(entry => {
+            const providerOptions = entry.raw.providerOptions;
+            if (!providerOptions || typeof providerOptions !== 'object' || Array.isArray(providerOptions))
+                return undefined;
+            const cursorOptions = (providerOptions as Record<string, unknown>).cursor;
+            if (!cursorOptions || typeof cursorOptions !== 'object' || Array.isArray(cursorOptions))
+                return undefined;
+            const toolNames = (cursorOptions as Record<string, unknown>).cursorDynamicToolNames;
+            return Array.isArray(toolNames) && toolNames.every(toolName => typeof toolName === 'string')
+                ? [...new Set(toolNames)]
+                : undefined;
+        })
+        .find(toolNames => toolNames !== undefined);
     const summaryBlob = encodeBlob({
         role: 'assistant',
         content: `Previous conversation summary:\n${params.summaryText}`,
-        providerOptions: { cursor: { isSummary: true } },
+        providerOptions: {
+            cursor: {
+                isSummary: true,
+                messageKind: 'summary',
+                formatVersion: 1,
+                promptSchemaEpoch: PROMPT_SCHEMA_EPOCH,
+                requestPurpose: 'post-compaction',
+                preservedTailMessageCount: params.plan.keepTail.length,
+                parentSummaryArchiveIds: params.previousSummaryArchiveIds,
+                ...(summarizedPrependMetadata.sourceKeys.length > 0
+                    ? { sourceKeys: summarizedPrependMetadata.sourceKeys }
+                    : {}),
+                ...(Object.keys(summarizedPrependMetadata.sourceTextHashes).length > 0
+                    ? { sourceTextHashes: summarizedPrependMetadata.sourceTextHashes }
+                    : {}),
+                ...(latestCursorDynamicToolNames !== undefined
+                    ? { cursorDynamicToolNames: latestCursorDynamicToolNames }
+                    : {}),
+                ...(params.clientSupportsDynamicProfile !== undefined
+                    ? { cursorDynamicProfileEnabled: params.clientSupportsDynamicProfile }
+                    : {}),
+                ...(params.providerTools !== undefined
+                    ? {
+                        providerTools: structuredClone(params.providerTools),
+                        providerSurfaceEpoch: PROMPT_SCHEMA_EPOCH,
+                    }
+                    : {}),
+                ...(params.promptSupportsMcpAuth !== undefined
+                    ? { promptSupportsMcpAuth: params.promptSupportsMcpAuth }
+                    : {}),
+                ...(latestPromptSnapshot !== undefined ? { promptSnapshot: latestPromptSnapshot } : {}),
+            },
+        },
     });
     cacheBlob(summaryBlob.blobId, summaryBlob.blobData);
 
-    const archiveSourceBlobIds = params.plan.summarizeEntries
-        .filter(entry => !isSummaryBlobMessage(entry.raw))
-        .map(entry => entry.blobId);
+    const archiveSourceBlobIds = params.plan.summarizeEntries.map(entry => entry.blobId);
 
     const archiveBlobs: Array<{ blobId: string; blobData: string; blobDataRaw?: Uint8Array }> = [];
     let nextSummaryArchiveIds = [...params.previousSummaryArchiveIds];
     if (archiveSourceBlobIds.length > 0) {
-        const encoder = new TextEncoder();
         const archiveMessage = create(ConversationSummaryArchiveSchema, {
-            summarizedMessages: archiveSourceBlobIds.map(blobId => encoder.encode(blobId)),
+            summarizedMessages: archiveSourceBlobIds.map(blobIdToWireBytes),
             summary: params.summaryText,
             windowTail: params.plan.keepTail.length,
-            summaryMessage: encoder.encode(summaryBlob.blobId),
+            summaryMessage: blobIdToWireBytes(summaryBlob.blobId),
         });
         const archiveBlob = encodeBinaryBlob(toBinary(ConversationSummaryArchiveSchema, archiveMessage));
         cacheBlob(archiveBlob.blobId, archiveBlob.blobData);
         archiveBlobs.push(archiveBlob);
-        nextSummaryArchiveIds = [...nextSummaryArchiveIds, archiveBlob.blobId];
+        nextSummaryArchiveIds = [...new Set([...nextSummaryArchiveIds, archiveBlob.blobId])];
     }
 
     return {

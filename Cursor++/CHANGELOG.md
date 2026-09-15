@@ -4,6 +4,15 @@ All notable changes to the Cursor++ BYOK extension are documented here.
 
 Format follows [Keep a Changelog](http://keepachangelog.com/).
 
+## [0.0.17]
+
+### Fixed
+
+- 稳定 OpenAI Responses 长会话的 prompt cache 前缀，保留 managed system/configuration roots、provider tools、dynamic tool surface 和 reasoning metadata。
+- 修复进程重启、RequestContext 传输模式变化、MCP catalog 变化及显式压缩导致的历史 prompt surface 漂移。
+- 为 GPT-5.6 增加真实缓存诊断、冷写后的工具续轮等待，以及高保真上下文压缩质量控制。
+- 增加真实本地历史回放和真实 GPT-5.6 上游 AgentService/ConnectRPC/KV/checkpoint 连续性门控测试。
+
 ## [0.0.7]
 
 ### Added

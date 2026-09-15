@@ -10,7 +10,7 @@ import { extractHumanQuery, hydrateHistoryEntries } from '../handlers/agent/hist
 import { emptyParsed } from '../handlers/agent/protocol/shared'
 import { createEphemeralSession, pushSessionMessage } from '../handlers/agent/session'
 import { readTurnBaseline } from '../handlers/agent/turnTracker'
-import { resolveProviderRuntime } from '../handlers/llm/providerRuntime'
+import { OpenAIChatProvider } from '../handlers/llm/openai-chat'
 
 // Mock persistence and transport boundaries, not history, scheduling or protobuf.
 const storage = vi.hoisted(() => ({ blobs: new Map<string, string>(), checkpoints: new Map<string, PersistedConversationCheckpoint>() }))
@@ -54,8 +54,7 @@ function toolEvents(name: string, identifier: string, input: Record<string, unkn
 
 function captureRequests(rounds: LLMStreamEvent[][]): LLMStreamRequest[] {
   const requests: LLMStreamRequest[] = []
-  const provider = resolveProviderRuntime('gpt-5.4-medium').provider
-  vi.spyOn(provider, 'stream').mockImplementation(async function* (request) {
+  vi.spyOn(OpenAIChatProvider.prototype, 'stream').mockImplementation(async function* (request: LLMStreamRequest) {
     requests.push(structuredClone(request))
     for (const event of rounds.shift() ?? [{ type: 'text_delta', text: 'Done' }, { type: 'done', stopReason: 'end_turn', usage: { inputTokens: 100, outputTokens: 5 } }] as LLMStreamEvent[])
       yield event

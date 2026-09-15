@@ -22,6 +22,33 @@ import { createProxiedFetch } from './proxyFetch'
 import { createTransformDiagnostics, hasTransformMutations, transformMessages } from './transformMessages'
 import { buildDefaultHeaders } from './userAgent'
 import type { LLMProvider, LLMStreamEvent, LLMStreamRequest } from './types'
+import { preparePromptCacheDiagnostic, recordPromptCacheUsage } from './promptCacheDiagnostics'
+
+export type OpenAIResponsesObservation
+  = | {
+    phase: 'request'
+    sequence: number
+    requestPurpose?: LLMStreamRequest['requestPurpose']
+    request: ResponseCreateParamsStreaming
+  }
+  | {
+    phase: 'usage'
+    sequence: number
+    requestPurpose?: LLMStreamRequest['requestPurpose']
+    inputTokens: number
+    outputTokens: number
+    cachedTokens: number
+  }
+
+let openAIResponsesObserver: ((observation: OpenAIResponsesObservation) => void) | undefined
+let nextObservationSequence = 1
+
+export function setOpenAIResponsesObserverForTests(
+  observer: ((observation: OpenAIResponsesObservation) => void) | undefined,
+): void {
+  openAIResponsesObserver = observer
+  nextObservationSequence = 1
+}
 
 export class OpenAIResponsesProvider implements LLMProvider {
   readonly name = 'openai-responses'
@@ -43,6 +70,7 @@ export class OpenAIResponsesProvider implements LLMProvider {
   }
 
   async *stream(request: LLMStreamRequest): AsyncIterable<LLMStreamEvent> {
+    const observationSequence = nextObservationSequence++
     const diagnostics = createTransformDiagnostics('openai-responses', request.messages.length)
     const transformed = transformMessages(request.messages, 'openai-responses', diagnostics, request.model)
     if (hasTransformMutations(diagnostics)) {
@@ -52,7 +80,9 @@ export class OpenAIResponsesProvider implements LLMProvider {
         ...diagnostics,
       }, '[HISTORY_REPAIR] provider conversation transformed')
     }
-    const encoded = encodeResponsesInput(transformed)
+    const encoded = encodeResponsesInput(transformed, {
+      addStableSegmentCacheBreakpoint: request.promptCacheOptions !== undefined,
+    })
     const tools = encodeResponsesTools(request.tools)
 
     const params: ResponseCreateParamsStreaming = {
@@ -62,7 +92,8 @@ export class OpenAIResponsesProvider implements LLMProvider {
       input: encoded.items,
       // noMaxTokens 开启时不发 max_output_tokens,由模型自行决定输出长度
       ...(request.maxTokens != null ? { max_output_tokens: request.maxTokens } : {}),
-      ...(request.conversationId ? { prompt_cache_key: request.conversationId } : {}),
+      ...(request.promptCacheKey ? { prompt_cache_key: request.promptCacheKey } : {}),
+      ...(request.promptCacheOptions ? { prompt_cache_options: request.promptCacheOptions } : {}),
       ...(request.serviceTier ? { service_tier: request.serviceTier } : {}),
     }
 
@@ -76,7 +107,7 @@ export class OpenAIResponsesProvider implements LLMProvider {
     }
 
     // Reasoning — Responses API 用 reasoning 嵌套对象 (非顶层 reasoning_effort)
-    if (request.thinkingLevel) {
+    if (request.thinking === true && request.thinkingLevel) {
       params.reasoning = {
         effort: request.thinkingLevel,
         summary: 'auto',
@@ -84,6 +115,31 @@ export class OpenAIResponsesProvider implements LLMProvider {
       // encrypted_content 用于多轮保留推理上下文 (参照 Codex CLI)
       params.include = ['reasoning.encrypted_content']
     }
+
+    const cacheDiagnostic = preparePromptCacheDiagnostic({
+      provider: 'openai-responses',
+      model: request.model,
+      promptCacheKey: request.promptCacheKey,
+      requestPurpose: request.requestPurpose,
+      promptSchemaEpoch: request.promptSchemaEpoch,
+      historyPrefixRelation: request.historyPrefixRelation,
+      preparedPromptSurfaceHash: request.promptSurfaceHash,
+      promptCacheOptions: request.promptCacheOptions,
+      instructions: params.instructions,
+      tools: params.tools as unknown[] | undefined,
+      reasoning: params.reasoning,
+      include: params.include,
+      serviceTier: params.service_tier,
+      toolChoice: params.tool_choice,
+      inputItems: encoded.items as unknown[],
+    })
+
+    openAIResponsesObserver?.({
+      phase: 'request',
+      sequence: observationSequence,
+      requestPurpose: request.requestPurpose,
+      request: structuredClone(params),
+    })
 
     const stream = await this.client.responses.create(params)
 
@@ -146,13 +202,21 @@ export class OpenAIResponsesProvider implements LLMProvider {
         case 'response.completed': {
           const r = event.response
           const cachedTokens = r.usage?.input_tokens_details?.cached_tokens ?? 0
-          if (cachedTokens) {
-            logger.info({
-              model: request.model,
-              cached: cachedTokens,
-              input: r.usage?.input_tokens ?? 0,
-            }, '[OAI_RESP] prompt cache')
-          }
+          const inputTokens = r.usage?.input_tokens ?? 0
+          const outputTokens = r.usage?.output_tokens ?? 0
+          recordPromptCacheUsage({
+            diagnostic: cacheDiagnostic,
+            inputTokens,
+            cachedTokens,
+          })
+          openAIResponsesObserver?.({
+            phase: 'usage',
+            sequence: observationSequence,
+            requestPurpose: request.requestPurpose,
+            inputTokens,
+            outputTokens,
+            cachedTokens,
+          })
           yield {
             type: 'done',
             stopReason: sawToolCalls
@@ -161,8 +225,8 @@ export class OpenAIResponsesProvider implements LLMProvider {
                 ? 'max_tokens'
                 : 'end_turn',
             usage: {
-              inputTokens: r.usage?.input_tokens ?? 0,
-              outputTokens: r.usage?.output_tokens ?? 0,
+              inputTokens,
+              outputTokens,
               cacheReadTokens: cachedTokens || undefined,
             },
           }
@@ -176,6 +240,19 @@ export class OpenAIResponsesProvider implements LLMProvider {
         }
 
         case 'response.incomplete': {
+          recordPromptCacheUsage({
+            diagnostic: cacheDiagnostic,
+            inputTokens: 0,
+            cachedTokens: 0,
+          })
+          openAIResponsesObserver?.({
+            phase: 'usage',
+            sequence: observationSequence,
+            requestPurpose: request.requestPurpose,
+            inputTokens: 0,
+            outputTokens: 0,
+            cachedTokens: 0,
+          })
           yield {
             type: 'done',
             stopReason: 'max_tokens',

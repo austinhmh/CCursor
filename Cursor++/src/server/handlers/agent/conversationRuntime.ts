@@ -11,22 +11,23 @@ import { decodeBlob } from './blob'
 import { cacheBlob, getCachedBlob, warmupBlobsAsync } from './blobStore'
 import { emitFinalCheckpoint, emitRollingCheckpoint } from './checkpointManager'
 import { ContextTokenTracker } from './tokenCounter'
-import { createCompactionArtifacts, estimateMessagesTokens, formatMessageForSummary, planCompaction } from './compactionStrategy'
-import { extractPlainTextContent, flushMessageBlobs, hydrateHistoryEntries, rebuildConversationHistory, repairHistoryEntries, sendAndCacheBlob } from './historyManager'
+import { estimateMessagesTokens, planCompaction } from './compactionStrategy'
+import { extractPlainTextContent, flushMessageBlobs, hydrateHistoryEntries, isFirstRequestAfterLatestCompaction, readManagedHistoryScaffold, rebuildConversationHistory, sendAndCacheBlob } from './historyManager'
 import { buildMessages, workspaceUris } from './protocol'
-import { checkpoint, editToolCallStreamDelta, heartbeat, kvMessage, partialToolCall, summary, summaryCompleted, summaryStarted, translateStream, userMessageAppended } from './stream'
-import { buildSummaryUserMessage, SUMMARY_SYSTEM_PROMPT } from './summaryPrompt'
+import { editToolCallStreamDelta, heartbeat, kvMessage, partialToolCall, summaryCompleted, summaryStarted, translateStream, userMessageAppended } from './stream'
 import { runToolBatch } from './toolBatch'
 import { buildModeReminder } from './protocol/prompts/modeReminders'
 import { restoreBlobMessageToLLMMessage } from './transcript'
 import { ActiveTurnTracker, createCurrentTurnUserMessageBlob, readTurnBaseline } from './turnTracker'
-import { contextualizeDynamicMetaTools, partitionCursorBuiltinTools, shouldEnableBuiltinDynamicProfile } from './dynamicTools'
-import { contextualizeSubagentTools } from './subagentCatalog'
+import { configureAgentToolSurface, readStoredAgentPromptSurface, resolveProviderToolsForConversation } from './agentProviderRequest'
 import { addUsage, clampTokenDetails, emptyUsageTotals, estimateContextTokens, getAutoCompactThreshold, shouldTriggerCompaction } from './usage'
 import { isAgentRunAbortedError, throwIfSessionCancelled } from './wait'
 import { isSessionCancelled } from './session'
 import { makeProviderError, makeToolError } from '../errors'
 import { createRepairDiagnostics, hasRepairMutations, repairConversationHistory } from '../llm/transformMessages'
+import type { PreparedProviderRequest } from '../llm/providerRuntime'
+import { executeTextCompaction, type TextCompactionResult } from './compactionRuntime'
+import { calculateLargePromptCacheWarmupDelayMs, PROMPT_SCHEMA_EPOCH, type RequestPurpose } from './promptCacheContinuity'
 
 const LEADING_DASH_RE = /^-\s*/
 
@@ -37,6 +38,35 @@ const EDIT_TARGET_FIELD: Record<string, string> = {
   Write: 'contents',
   Edit: 'new_string',
   EditNotebook: 'new_string',
+}
+
+interface PromptTextDifference {
+  firstChangedCharacter: number
+  storedLength: number
+  generatedLength: number
+}
+
+function describePromptTextDifference(
+  storedMessage: LLMMessage,
+  generatedMessage: LLMMessage,
+): PromptTextDifference | undefined {
+  const storedText = extractPlainTextContent(storedMessage)
+  const generatedText = extractPlainTextContent(generatedMessage)
+  if (storedText === generatedText)
+    return undefined
+
+  const sharedLength = Math.min(storedText.length, generatedText.length)
+  let firstChangedCharacter = 0
+  while (firstChangedCharacter < sharedLength
+    && storedText[firstChangedCharacter] === generatedText[firstChangedCharacter]) {
+    firstChangedCharacter++
+  }
+
+  return {
+    firstChangedCharacter,
+    storedLength: storedText.length,
+    generatedLength: generatedText.length,
+  }
 }
 
 type BreakdownCategory = { id: string, label: string, estimatedTokens: number }
@@ -425,7 +455,9 @@ function sleep(ms: number): Promise<void> {
 
 function cacheAndBuildKvBlob(id: number, blob: { blobId: string; blobData: string; blobDataRaw?: Uint8Array }): AgentServerMessage {
   cacheBlob(blob.blobId, blob.blobData)
-  return kvMessage(id, blob.blobId, blob.blobData, blob.blobDataRaw)
+  return blob.blobDataRaw
+    ? kvMessage(id, blob.blobId, blob.blobData, 'binary', blob.blobDataRaw)
+    : kvMessage(id, blob.blobId, blob.blobData, 'native-json')
 }
 
 function recordAssistantBlocksIntoTurn(turn: ActiveTurnTracker | null, blocks: LLMContentBlock[]): Array<{ blobId: string, blobData: string }> {
@@ -514,172 +546,52 @@ async function* performInlineAutoSummarize(params: {
   parsed: ParsedRunRequest
   allBlobIds: string[]
   summaryArchiveIds: string[]
+  turnBlobIds: string[]
   usedTokensEstimate: number
   contextTokenLimit: number
   messages: LLMMessage[]
   route: ReturnType<typeof resolveProviderRuntime>
+  conversationTemplate: PreparedProviderRequest
   readPaths: string[]
-}): AsyncGenerator<AgentServerMessage, {
-  newBlobIds: string[]
-  newSummaryArchiveIds: string[]
-  newUsedTokens: number
-  newMessages: LLMMessage[]
-} | null> {
-  const { parsed, allBlobIds, summaryArchiveIds, usedTokensEstimate, contextTokenLimit, route } = params
-
-  const historyEntries = repairHistoryEntries(hydrateHistoryEntries(allBlobIds))
-  if (historyEntries.length === 0)
-    return null
+  clientSupportsDynamicProfile: boolean
+  allocateBlobId: () => number
+}): AsyncGenerator<AgentServerMessage, TextCompactionResult | null> {
+  const historyEntries = hydrateHistoryEntries(params.allBlobIds)
+  if (historyEntries.length !== params.allBlobIds.length)
+    throw new Error('compaction_history_invalid: history contains missing or invalid roots')
 
   const compactionPlan = planCompaction(historyEntries)
   if (compactionPlan.summarizeEntries.length === 0) {
-    logger.info({ conversationId: parsed.conversationId }, '[AGENT] auto-summarize: nothing to compact')
+    logger.info({ conversationId: params.parsed.conversationId }, '[AGENT] auto-summarize: nothing to compact')
     return null
   }
 
   logger.info({
-    conversationId: parsed.conversationId,
+    conversationId: params.parsed.conversationId,
     totalEntries: historyEntries.length,
     summarizeCount: compactionPlan.summarizeEntries.length,
     keepTailCount: compactionPlan.keepTail.length,
     leadingCount: compactionPlan.leading.length,
-    usedTokensEstimate,
-    contextTokenLimit,
-  }, '[AGENT] auto-summarize: starting inline compaction')
+    usedTokensEstimate: params.usedTokensEstimate,
+    contextTokenLimit: params.contextTokenLimit,
+  }, '[AGENT] auto-summarize: starting prefix-preserving compaction')
 
   yield summaryStarted()
-
-  const summarySourceText = compactionPlan.summarizeEntries
-    .map(entry => formatMessageForSummary(entry.message))
-    .filter(text => text.length > 0)
-    .join('\n\n')
-
-  let summaryText = ''
-  try {
-    const llmStream = route.provider.stream({
-      model: route.model,
-      thinking: false,
-      messages: [
-        { role: 'system', content: SUMMARY_SYSTEM_PROMPT },
-        { role: 'user', content: buildSummaryUserMessage(summarySourceText) },
-      ],
-    })
-
-    for await (const event of llmStream) {
-      if (event.type === 'text_delta') {
-        summaryText += event.text
-        yield summary(event.text)
-      }
-    }
-  }
-  catch (error) {
-    logger.warn({ error: (error as Error).message }, '[AGENT] auto-summarize: LLM failed, using local fallback')
-  }
-
-  summaryText = summaryText.trim()
-  if (!summaryText) {
-    summaryText = summarySourceText
-      .split('\n')
-      .map(line => line.trim())
-      .filter(Boolean)
-      .slice(0, 12)
-      .map(line => `- ${line.replace(LEADING_DASH_RE, '')}`)
-      .join('\n')
-      .slice(0, 4000)
-  }
-  if (!summaryText) {
-    summaryText = '- Prior conversation compacted.'
-  }
-
-  const artifacts = createCompactionArtifacts({
-    plan: compactionPlan,
-    summaryText,
-    previousSummaryArchiveIds: summaryArchiveIds,
+  const result = yield* executeTextCompaction({
+    parsed: params.parsed,
+    providerRuntime: params.route,
+    conversationTemplate: params.conversationTemplate,
+    compactionPlan,
+    previousSummaryArchiveIds: params.summaryArchiveIds,
+    turnBlobIds: params.turnBlobIds,
+    currentUsedTokens: params.usedTokensEstimate,
+    contextTokenLimit: params.contextTokenLimit,
+    readPaths: params.readPaths,
+    clientSupportsDynamicProfile: params.clientSupportsDynamicProfile,
+    allocateBlobId: params.allocateBlobId,
   })
-
-  yield kvMessage(1, artifacts.summaryBlobId, artifacts.summaryBlobData)
-  for (const [index, archiveBlob] of artifacts.archiveBlobs.entries()) {
-    yield kvMessage(2 + index, archiveBlob.blobId, archiveBlob.blobData, archiveBlob.blobDataRaw)
-  }
-
-  const compactedTokenDetails = clampTokenDetails(
-    estimateMessagesTokens([
-      ...compactionPlan.leading.map(entry => entry.message),
-      { role: 'assistant', content: `Previous conversation summary:\n${artifacts.summaryText}` },
-      ...compactionPlan.keepTail.map(entry => entry.message),
-    ]),
-    contextTokenLimit,
-  )
-
-  persistConversationCheckpoint({ kind: 'committed',
-    conversationId: parsed.conversationId,
-    rootBlobIds: artifacts.nextRootBlobIds,
-    turnBlobIds: parsed.historyTurnBlobIds,
-    summaryArchiveIds: artifacts.nextSummaryArchiveIds,
-    tokenDetails: compactedTokenDetails,
-    mode: parsed.mode,
-    updatedAt: Date.now(),
-  })
-
-  yield checkpoint(
-    artifacts.nextRootBlobIds,
-    compactedTokenDetails.usedTokens,
-    compactedTokenDetails.maxTokens,
-    parsed.mode,
-    undefined,
-    {
-      turnBlobIds: parsed.historyTurnBlobIds,
-      summaryArchiveIds: artifacts.nextSummaryArchiveIds,
-      workspaceUris: workspaceUris(parsed),
-      readPaths: params.readPaths,
-      modelName: route.model,
-      gitRepos: parsed.gitRepos?.map(r => ({ path: r.path, branchName: r.branchName })),
-    },
-  )
-
-  yield summaryCompleted('Chat context summarized.')
-
-  // 重建 compacted 后的 messages 数组供后续 round 使用
-  const newMessages: LLMMessage[] = []
-  for (const blobId of artifacts.nextRootBlobIds) {
-    const blobData = getCachedBlob(blobId)
-    if (!blobData)
-      continue
-    try {
-      const decoded = decodeBlob(blobData)
-      if (decoded && typeof decoded === 'object') {
-        const restored = restoreBlobMessageToLLMMessage(decoded as Record<string, unknown>)
-        if (restored)
-          newMessages.push(restored)
-      }
-    }
-    catch {}
-  }
-  const repairDiagnostics = createRepairDiagnostics(newMessages.length)
-  const repairedNewMessages = repairConversationHistory(newMessages, repairDiagnostics)
-  if (hasRepairMutations(repairDiagnostics)) {
-    logger.debug({
-      stage: 'performInlineAutoSummarize:newMessages',
-      conversationId: parsed.conversationId,
-      ...repairDiagnostics,
-    }, '[HISTORY_REPAIR] canonicalized conversation history')
-  }
-
-  logger.info({
-    conversationId: parsed.conversationId,
-    previousBlobCount: allBlobIds.length,
-    newBlobCount: artifacts.nextRootBlobIds.length,
-    previousUsedTokens: usedTokensEstimate,
-    newUsedTokens: compactedTokenDetails.usedTokens,
-    newMessageCount: repairedNewMessages.length,
-  }, '[AGENT] auto-summarize: compaction complete')
-
-  return {
-    newBlobIds: artifacts.nextRootBlobIds,
-    newSummaryArchiveIds: artifacts.nextSummaryArchiveIds,
-    newUsedTokens: compactedTokenDetails.usedTokens,
-    newMessages: repairedNewMessages,
-  }
+  yield summaryCompleted(result ? 'Chat context summarized.' : 'Compaction skipped because it produced no token reduction.')
+  return result
 }
 
 export async function* handleConversationRun(
@@ -701,82 +613,87 @@ export async function* handleConversationRun(
     source: requestedContextTokenLimit !== undefined ? 'requestedModel.parameters.context' : 'route.contextTokenLimit',
   }, '[AGENT] context token limit resolved')
 
-  const disabledToolsForRun = new Set<string>()
-  if (!parsed.webFetchEnabled)
-    disabledToolsForRun.add('WebFetch')
-  if (!parsed.webSearchEnabled)
-    disabledToolsForRun.add('WebSearch')
-  if (!parsed.readLintsEnabled)
-    disabledToolsForRun.add('ReadLints')
-
-  const previousDynamicToolCount = [...parsed.historyTurnBlobIds]
-    .reverse()
-    .map(turnBlobId => readTurnBaseline(turnBlobId)?.dynamicToolCount)
-    .find(count => count !== undefined)
-  // 官方 dynamicToolProfile 缺省 all-static；显式 capability、meta-MCP 或同一
-  // 会话已经启用过 dynamic profile 时继续 final。后两者覆盖不带 context 的
-  // background-completion/resume 请求，避免工具集在相邻轮间来回抖动。
-  const clientSupportsDynamicProfile = shouldEnableBuiltinDynamicProfile({
-    clientSupportsDynamicTools: parsed.clientSupportsDynamicTools,
-    mcpMetaToolEnabled: parsed.mcpMetaTool?.enabled === true,
-    previousDynamicToolCount,
-    isSubagent: parsed.isSubagent,
+  const storedHistoryEntries = parsed.historyBlobIds.length > 0
+    ? hydrateHistoryEntries(parsed.historyBlobIds)
+    : []
+  const storedPromptSurface = storedHistoryEntries.length > 0
+    ? readStoredAgentPromptSurface(storedHistoryEntries)
+    : undefined
+  const managedStoredScaffold = readManagedHistoryScaffold(storedHistoryEntries)
+  const managedStoredPromptSurface = managedStoredScaffold
+    && storedPromptSurface?.promptSchemaEpoch === PROMPT_SCHEMA_EPOCH
+    ? storedPromptSurface
+    : undefined
+  const restorableStoredPromptSurface = managedStoredPromptSurface
+    ?? (storedPromptSurface?.providerSurfaceEpoch === PROMPT_SCHEMA_EPOCH
+      ? storedPromptSurface
+      : undefined)
+  if (restorableStoredPromptSurface?.supportsMcpAuth !== undefined)
+    parsed.supportsMcpAuth = restorableStoredPromptSurface.supportsMcpAuth
+  const {
+    disabledTools: disabledToolsForRun,
+    runtimeBuiltinTools,
+    llmVisibleMcpTools,
+    clientSupportsDynamicProfile,
+  } = configureAgentToolSurface(parsed, route, {
+    cursorDynamicToolNames: restorableStoredPromptSurface?.cursorDynamicToolNames,
+    clientSupportsDynamicProfile: restorableStoredPromptSurface?.clientSupportsDynamicProfile,
   })
-  const contextualizedBuiltinTools = contextualizeSubagentTools(
-    route.toolCatalog.listBuiltins(),
-    parsed.customSubagents,
-  )
-  const modeFilteredBuiltins = route.listRuntimeTools(
-    [],
+  const currentProviderTools = route.listRuntimeTools(
+    llmVisibleMcpTools,
     parsed.mode,
     parsed.isSubagent,
-    disabledToolsForRun,
-    contextualizedBuiltinTools,
+    disabledToolsForRun.size > 0 ? disabledToolsForRun : undefined,
+    runtimeBuiltinTools,
   )
-  const cursorPartition = partitionCursorBuiltinTools(
-    modeFilteredBuiltins,
-    clientSupportsDynamicProfile,
+  const providerToolsForConversation = resolveProviderToolsForConversation(
+    restorableStoredPromptSurface?.providerTools,
+    currentProviderTools,
   )
-  parsed.cursorDynamicTools = cursorPartition.dynamicTools
-  parsed.dynamicToolCount = cursorPartition.dynamicTools.length
-  const runtimeBuiltinTools = contextualizeDynamicMetaTools(
-    contextualizedBuiltinTools,
-    parsed.cursorDynamicTools,
-  )
-  for (const tool of cursorPartition.dynamicTools)
-    disabledToolsForRun.add(tool.tool)
 
-  const hasMcpDynamicNamespaces = parsed.mcpMetaTool?.enabled === true
-    && parsed.mcpMetaTool.descriptors.length > 0
-  const hasAnyDynamicNamespaces = hasMcpDynamicNamespaces || parsed.cursorDynamicTools.length > 0
-  if (!hasAnyDynamicNamespaces) {
-    disabledToolsForRun.add('GetDynamicTools')
-    disabledToolsForRun.add('CallDynamicTool')
+  const [generatedSystemMessage, generatedPreambleUserMessage, currentUserMessage] = buildMessages(parsed, route.promptProfile)
+  if (storedHistoryEntries.length === 0) {
+    const cursorOptions = generatedSystemMessage.providerOptions?.cursor
+    if (cursorOptions && typeof cursorOptions === 'object' && !Array.isArray(cursorOptions)) {
+      const mutableCursorOptions = cursorOptions as Record<string, unknown>
+      mutableCursorOptions.cursorDynamicProfileEnabled = clientSupportsDynamicProfile
+      mutableCursorOptions.providerTools = structuredClone(providerToolsForConversation)
+      mutableCursorOptions.providerSurfaceEpoch = PROMPT_SCHEMA_EPOCH
+    }
   }
-
-  // 旧 Cursor++ turn 没写 field 5；已有历史时把 undefined 视作 rollout 前的 0，
-  // 只在首个 dynamic turn 提醒一次，随后 checkpoint 会持久化真实计数。
-  const effectivePreviousDynamicToolCount = previousDynamicToolCount
-    ?? (parsed.historyTurnBlobIds.length > 0 ? 0 : undefined)
-  parsed.dynamicToolTransitionReminder = !parsed.isBackgroundTaskCompletion
-    && parsed.dynamicToolCount > 0
-    && effectivePreviousDynamicToolCount === 0
-
-  logger.info({
-    conversationId: parsed.conversationId,
-    transport: parsed.requestContextTransport,
-    clientSupportsDynamicProfile,
-    profile: parsed.cursorDynamicTools.length > 0 ? 'final' : 'all-static',
-    cursorDynamicToolCount: parsed.cursorDynamicTools.length,
-    cursorDynamicToolNames: parsed.cursorDynamicTools.map(tool => tool.tool),
-    previousDynamicToolCount,
-    effectivePreviousDynamicToolCount,
-    transitionReminder: parsed.dynamicToolTransitionReminder,
-  }, '[DYNAMIC-TOOLS] builtin profile resolved')
-
-  const [systemMessage, preambleUserMessage, currentUserMessage] = buildMessages(parsed, route.promptProfile)
+  if (!storedPromptSurface?.providerTools) {
+    const cursorOptions = currentUserMessage.providerOptions?.cursor
+    if (cursorOptions && typeof cursorOptions === 'object' && !Array.isArray(cursorOptions)) {
+      const mutableCursorOptions = cursorOptions as Record<string, unknown>
+      mutableCursorOptions.cursorDynamicToolNames = parsed.cursorDynamicTools.map(tool => tool.tool)
+      mutableCursorOptions.cursorDynamicProfileEnabled = clientSupportsDynamicProfile
+      mutableCursorOptions.providerTools = structuredClone(providerToolsForConversation)
+      mutableCursorOptions.providerSurfaceEpoch = PROMPT_SCHEMA_EPOCH
+      if (parsed.supportsMcpAuth !== undefined)
+        mutableCursorOptions.promptSupportsMcpAuth = parsed.supportsMcpAuth
+    }
+  }
+  const systemMessage = managedStoredScaffold?.systemMessage ?? generatedSystemMessage
+  const preambleUserMessage = managedStoredScaffold?.configurationMessage ?? generatedPreambleUserMessage
   const systemContent = typeof systemMessage.content === 'string' ? systemMessage.content : ''
   const preambleUserContent = typeof preambleUserMessage.content === 'string' ? preambleUserMessage.content : ''
+  if (managedStoredScaffold) {
+    logger.info({
+      conversationId: parsed.conversationId,
+      systemDifference: managedStoredScaffold.systemMessage
+        ? describePromptTextDifference(
+            managedStoredScaffold.systemMessage,
+            generatedSystemMessage,
+          )
+        : undefined,
+      configurationDifference: managedStoredScaffold.configurationMessage
+        ? describePromptTextDifference(
+            managedStoredScaffold.configurationMessage,
+            generatedPreambleUserMessage,
+          )
+        : undefined,
+    }, '[PROMPT_SURFACE] reused immutable managed history scaffold')
+  }
   // currentUserMessage.content 可能是 string 或 LLMContentBlock[]（当含图片时）
   const currentUserContentRaw = currentUserMessage.content
   const currentUserText = typeof currentUserContentRaw === 'string'
@@ -793,6 +710,8 @@ export async function* handleConversationRun(
     promptProvider: route.promptProfile.provider,
     promptVariant: route.promptProfile.variant,
     promptStyle: route.promptProfile.systemPromptStyle,
+    systemPromptSource: managedStoredScaffold?.systemMessage ? 'stored-history' : 'current-request',
+    configurationPromptSource: managedStoredScaffold?.configurationMessage ? 'stored-history' : 'current-request',
     observedSystemPromptHashes: route.promptProfile.observedSystemPromptHashes,
     promptVocabulary: route.promptProfile.promptVocabulary,
     systemPromptLength: systemContent.length,
@@ -820,38 +739,6 @@ export async function* handleConversationRun(
     readPaths: new Set(parsed.readPaths),
   }
 
-  // MCP 模式判定 —— 每轮一条,用来回答"这次会话到底走的哪条路"。
-  // 没有它,"客户端没开 meta 模式"和"我们把工具弄丢了"在日志上长得一样。
-  //
-  // 内置工具侧同理: profile 一开,那批工具就从 LLM 可见表移进 cursor namespace,
-  // 现象与"工具被弄丢"完全一致。故把分区结果与触发来源一并打出 ——
-  // profileTrigger 三条路径行为不同(capability 来自 3.17 客户端字段、
-  // mcp_meta 跟随 MCP 开关、previous_turn 是跨轮防抖),出问题要先分清是哪条。
-  logger.info({
-    conversationId: parsed.conversationId,
-    mcpMode: parsed.mcpMetaTool?.enabled ? 'dynamic_namespace' : 'legacy_flat',
-    namespaces: parsed.mcpMetaTool?.descriptors.map(d => ({
-      name: d.serverIdentifier,
-      tools: d.tools.length,
-    })) ?? [],
-    routingTableSize: parsed.mcpTools.length,
-    supportsMcpAuth: parsed.supportsMcpAuth === true,
-    // ── 内置工具 dynamic profile (cursor namespace) ──
-    builtinDynamicProfile: clientSupportsDynamicProfile,
-    profileTrigger: !clientSupportsDynamicProfile
-      ? 'off'
-      : parsed.clientSupportsDynamicTools
-          ? 'capability'
-          : parsed.mcpMetaTool?.enabled
-            ? 'mcp_meta'
-            : 'previous_turn',
-    // staticToolCount 是模型直接可见的内置工具数;骤降说明分区把不该动的工具
-    // (Shell / Read / Edit 等)划进了 dynamic,而那类故障没有其它痕迹。
-    staticToolCount: cursorPartition.staticTools.length,
-    dynamicToolCount: parsed.dynamicToolCount,
-    cursorDynamicTools: parsed.cursorDynamicTools.map(t => t.tool),
-  }, '[DYNAMIC-TOOLS] MCP mode resolved')
-
   let breakdownCategories: BreakdownCategory[] | undefined
 
   let blobCounter = 0
@@ -870,16 +757,17 @@ export async function* handleConversationRun(
       ? parsed.rawUserMessage.messageId
       : `turn-${Date.now()}`
   let activeTurn: ActiveTurnTracker | null = null
+  let resumeMessageId: string | undefined
   let resumeUserText: string | undefined
 
   const sendSystemScaffoldBlob = function* (
-    data: { role: string, content: unknown, toolCallId?: string, toolName?: string, isError?: boolean },
+    data: { role: string, content: unknown, toolCallId?: string, toolName?: string, isError?: boolean, providerOptions?: Record<string, unknown> },
   ): Generator<AgentServerMessage, void, void> {
     yield* sendAndCacheBlob(kvMessage, 0, data, blobIds)
   }
 
   const sendOrderedBlob = function* (
-    data: { role: string, content: unknown, toolCallId?: string, toolName?: string, isError?: boolean },
+    data: { role: string, content: unknown, toolCallId?: string, toolName?: string, isError?: boolean, providerOptions?: Record<string, unknown> },
   ): Generator<AgentServerMessage, void, void> {
     yield* sendAndCacheBlob(kvMessage, ++blobCounter, data, blobIds)
   }
@@ -931,6 +819,7 @@ export async function* handleConversationRun(
         const originalUser = fromBinary(UserMessageSchema, Buffer.from(userBlob, 'base64'))
         if (!originalUser.messageId || (baseline.requestId && baseline.requestId !== originalUser.messageId))
           throw new Error('resume_turn_mismatch: invalid original user identity')
+        resumeMessageId = originalUser.messageId
         resumeUserText = originalUser.text
         resumed.setDynamicToolCount(parsed.dynamicToolCount)
         activeTurn = resumed
@@ -948,36 +837,37 @@ export async function* handleConversationRun(
     preambleUserMessage,
     currentUserMessage,
     isResume: parsed.isResume,
+    resumeMessageId,
     resumeUserText,
-    systemContent,
-    preambleUserContent,
     sendSystemScaffoldBlob,
     sendOrderedBlob,
   })
   messages = rebuiltHistory.messages
-
-  for (const text of rebuiltHistory.insertedPrependUserTexts) {
-    yield* sendOrderedBlob({ role: 'user', content: text })
-  }
+  blobIds = rebuiltHistory.rootBlobIds.slice(parsed.historyBlobIds.length)
+  let currentHistoryPrefixRelation = rebuiltHistory.prefixRelation
+  let nextRequestPurpose: RequestPurpose = isFirstRequestAfterLatestCompaction(storedHistoryEntries)
+    ? 'post-compaction'
+    : 'conversation'
+  let latestPreparedRequest: PreparedProviderRequest | undefined
 
   if (rebuiltHistory.currentUserAppended) {
     const { blob, messageId } = createCurrentTurnUserMessageBlob({ parsed, fallbackMessageId: syntheticUserMessageId })
     activeTurn = new ActiveTurnTracker(blob.blobId, [], messageId, parsed.dynamicToolCount)
     yield cacheAndBuildKvBlob(++blobCounter, blob)
-    yield* sendOrderedBlob({ role: 'user', content: currentUserContentRaw })
   }
   let nextBlobbedMessageIndex = messages.length
 
   const userPreview = parsed.isExecutePlan && parsed.executePlanContent
     ? `[ExecutePlan] ${parsed.executePlanContent.match(/^---\s*\nname:\s*(.+)/m)?.[1]?.trim() ?? parsed.executePlanFileUri ?? 'plan'}`
     : parsed.userText.length > 80 ? `${parsed.userText.slice(0, 80)}...` : parsed.userText
-  logger.info(`[AGENT] → [${route.provider.name}/${route.model}] "${userPreview}" (${messages.length} msgs)`)
+  logger.info(`[AGENT] → [${route.providerName}/${route.model}] "${userPreview}" (${messages.length} msgs)`)
 
   const usageTotals = emptyUsageTotals()
   let usedTokensEstimate = Math.max(
     parsed.historyTokenDetails?.usedTokens ?? 0,
     estimateMessagesTokens(messages),
   )
+  let nextProviderRoundEarliestStart = 0
   let lastAssistantContent: LLMContentBlock[] | undefined
   let stepCounter = 0
 
@@ -991,6 +881,28 @@ export async function* handleConversationRun(
         reason: session.cancelledReason,
       }, '[CANCEL] run cancelled at round boundary')
       return
+    }
+
+    if (nextProviderRoundEarliestStart > Date.now()) {
+      logger.info({
+        conversationId: parsed.conversationId,
+        round,
+        delayMs: nextProviderRoundEarliestStart - Date.now(),
+      }, '[PROMPT_CACHE] delaying immediate tool continuation until large cold cache can become readable')
+      while (nextProviderRoundEarliestStart > Date.now()) {
+        const remainingDelayMs = nextProviderRoundEarliestStart - Date.now()
+        await new Promise(resolve => setTimeout(resolve, Math.min(1000, remainingDelayMs)))
+        if (session && isSessionCancelled(session)) {
+          logger.info({
+            conversationId: parsed.conversationId,
+            round,
+            reason: session.cancelledReason,
+          }, '[CANCEL] run cancelled during prompt-cache warmup delay')
+          return
+        }
+        yield heartbeat()
+      }
+      nextProviderRoundEarliestStart = 0
     }
 
     const pendingToolCalls: ToolCallInfo[] = []
@@ -1007,15 +919,28 @@ export async function* handleConversationRun(
       // 这两张表此前是同一张,legacy 模式下恰好重合所以没暴露问题;meta 模式下
       // 客户端只发 slim 名单(仅 toolName,无 inputSchema),摊平下发等于给 LLM
       // 一堆没有参数说明的工具。见 analysis/mcp-dynamic-tools.md。
-      const llmVisibleMcpTools = parsed.mcpMetaTool?.enabled ? [] : parsed.mcpTools
-      const preparedRequest = route.prepareStreamRequest(messages, llmVisibleMcpTools, undefined, parsed.mode, {
-        thinking: parsed.clientThinking,
-        level: parsed.clientThinkingLevel,
-        budget: parsed.clientThinkingBudget,
-      }, parsed.conversationId, parsed.isSubagent, parsed.clientFast,
-      disabledToolsForRun.size > 0 ? disabledToolsForRun : undefined,
-      contextTokenLimit,
-      runtimeBuiltinTools)
+      const preparedRequest = route.prepareStreamRequest({
+        messages,
+        conversationId: parsed.conversationId,
+        requestPurpose: nextRequestPurpose,
+        historyPrefixRelation: currentHistoryPrefixRelation,
+        extraTools: llmVisibleMcpTools,
+        mode: parsed.mode,
+        thinkingOverride: {
+          thinking: parsed.clientThinking,
+          level: parsed.clientThinkingLevel,
+          budget: parsed.clientThinkingBudget,
+        },
+        isSubagent: parsed.isSubagent,
+        fastOverride: parsed.clientFast,
+        disabledTools: disabledToolsForRun.size > 0 ? disabledToolsForRun : undefined,
+        contextTokenLimitOverride: contextTokenLimit,
+        builtinToolsOverride: runtimeBuiltinTools,
+        providerToolsOverride: providerToolsForConversation,
+      })
+      latestPreparedRequest = preparedRequest
+      nextRequestPurpose = 'conversation'
+      currentHistoryPrefixRelation = 'append-only'
 
       if (!breakdownCategories) {
         breakdownCategories = buildContextBreakdown({
@@ -1044,7 +969,7 @@ export async function* handleConversationRun(
         llmVisibleMcpToolsCount: llmVisibleMcpTools.length,
       }, '[AGENT] prepared provider conversation')
 
-      const llmStream = route.provider.stream(preparedRequest.request)
+      const llmStream = route.streamPreparedRequest(preparedRequest)
 
       const translatedFrames = translateStream(llmStream, String(++stepCounter), (event) => {
         switch (event.type) {
@@ -1163,6 +1088,14 @@ export async function* handleConversationRun(
             }))
             Object.assign(usageTotals, addUsage(usageTotals, event.usage))
             usedTokensEstimate = Math.max(usedTokensEstimate, estimateContextTokens(event.usage))
+            if (route.providerName === 'openai-responses') {
+              const warmupDelayMs = calculateLargePromptCacheWarmupDelayMs(
+                event.usage.inputTokens,
+                event.usage.cacheReadTokens ?? 0,
+              )
+              if (warmupDelayMs > 0)
+                nextProviderRoundEarliestStart = Date.now() + warmupDelayMs
+            }
             break
         }
       }, undefined, (event) => {
@@ -1305,12 +1238,15 @@ export async function* handleConversationRun(
       const materializedTurnBlob = activeTurn?.materializeTurnBlob()
       if (materializedTurnBlob)
         yield cacheAndBuildKvBlob(++blobCounter, materializedTurnBlob)
+      const turnBlobIdsForCheckpoint = materializedTurnBlob
+        ? [...turnBlobIds, materializedTurnBlob.blobId]
+        : turnBlobIds
       yield emitRollingCheckpoint({
         conversationId: parsed.conversationId,
         round,
         nextBlobbedMessageIndex,
         allBlobIds: allBlobIdsForCheckpoint,
-        turnBlobIds: materializedTurnBlob ? [...turnBlobIds, materializedTurnBlob.blobId] : turnBlobIds,
+        turnBlobIds: turnBlobIdsForCheckpoint,
         summaryArchiveIds: currentSummaryArchiveIds,
         usedTokensEstimate,
         contextTokenLimit,
@@ -1338,15 +1274,21 @@ export async function* handleConversationRun(
           consecutiveFailures: autoCompactConsecutiveFailures,
         }, '[AGENT] auto-summarize: threshold exceeded, triggering inline compaction')
 
+        if (!latestPreparedRequest)
+          throw new Error('compaction_request_invalid: missing conversation request template')
         const compactionResult = yield* performInlineAutoSummarize({
           parsed,
           allBlobIds: allBlobIdsForCheckpoint,
           summaryArchiveIds: currentSummaryArchiveIds,
+          turnBlobIds: turnBlobIdsForCheckpoint,
           usedTokensEstimate,
           contextTokenLimit,
           messages,
           route,
+          conversationTemplate: latestPreparedRequest,
           readPaths: [...readContext.readPaths],
+          clientSupportsDynamicProfile,
+          allocateBlobId: () => ++blobCounter,
         })
 
         if (compactionResult) {
@@ -1360,6 +1302,8 @@ export async function* handleConversationRun(
           blobCounter = 0
           nextBlobbedMessageIndex = messages.length
           autoCompactConsecutiveFailures = 0 // 成功后重置
+          currentHistoryPrefixRelation = 'truncate'
+          nextRequestPurpose = 'post-compaction'
 
           logger.info({
             conversationId: parsed.conversationId,

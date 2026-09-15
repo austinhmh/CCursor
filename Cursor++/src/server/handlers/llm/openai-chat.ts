@@ -13,6 +13,7 @@ import { encodeOpenAIRequestMessages, encodeOpenAITools } from './conversationCo
 import { createProxiedFetch } from './proxyFetch';
 import { createTransformDiagnostics, hasTransformMutations, transformMessages } from './transformMessages';
 import { buildDefaultHeaders } from './userAgent';
+import { preparePromptCacheDiagnostic, recordPromptCacheUsage } from './promptCacheDiagnostics';
 
 export class OpenAIChatProvider implements LLMProvider {
     readonly name = 'openai-chat';
@@ -43,13 +44,14 @@ export class OpenAIChatProvider implements LLMProvider {
                 ...diagnostics,
             }, '[HISTORY_REPAIR] provider conversation transformed');
         }
+        const encodedMessages = encodeOpenAIRequestMessages(transformed);
         const params: ChatCompletionCreateParamsStreaming = {
             model: request.model,
-            messages: encodeOpenAIRequestMessages(transformed),
+            messages: encodedMessages,
             max_tokens: request.maxTokens ?? 8192,
             stream: true,
             stream_options: { include_usage: true },
-            ...(request.conversationId ? { prompt_cache_key: request.conversationId } : {}),
+            ...(request.promptCacheKey ? { prompt_cache_key: request.promptCacheKey } : {}),
         };
 
         const tools = encodeOpenAITools(request.tools);
@@ -58,9 +60,21 @@ export class OpenAIChatProvider implements LLMProvider {
         }
 
         // OpenAI reasoning_effort: minimal | low | medium | high | xhigh | max
-        if (request.thinkingLevel) {
+        if (request.thinking === true && request.thinkingLevel) {
             params.reasoning_effort = request.thinkingLevel;
         }
+
+        const cacheDiagnostic = preparePromptCacheDiagnostic({
+            provider: 'openai-chat',
+            model: request.model,
+            promptCacheKey: request.promptCacheKey,
+            requestPurpose: request.requestPurpose,
+            promptSchemaEpoch: request.promptSchemaEpoch,
+            historyPrefixRelation: request.historyPrefixRelation,
+            preparedPromptSurfaceHash: request.promptSurfaceHash,
+            tools: params.tools as unknown[] | undefined,
+            inputItems: encodedMessages as unknown[],
+        });
 
         const stream = await this.client.chat.completions.create(params);
 
@@ -76,13 +90,11 @@ export class OpenAIChatProvider implements LLMProvider {
                     outputTokens: chunk.usage.completion_tokens,
                     cacheReadTokens: cachedTokens || undefined,
                 };
-                if (cachedTokens) {
-                    logger.info({
-                        model: request.model,
-                        cached: cachedTokens,
-                        input: chunk.usage.prompt_tokens,
-                    }, '[OAI_CHAT] prompt cache');
-                }
+                recordPromptCacheUsage({
+                    diagnostic: cacheDiagnostic,
+                    inputTokens: chunk.usage.prompt_tokens,
+                    cachedTokens,
+                });
             }
 
             const choice = chunk.choices?.[0];
@@ -129,6 +141,13 @@ export class OpenAIChatProvider implements LLMProvider {
             }
         }
 
+        if (!usage) {
+            recordPromptCacheUsage({
+                diagnostic: cacheDiagnostic,
+                inputTokens: 0,
+                cachedTokens: 0,
+            });
+        }
         yield {
             type: 'done',
             stopReason: sawToolCalls ? 'tool_use' : 'end_turn',

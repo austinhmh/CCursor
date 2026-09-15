@@ -5,6 +5,7 @@ import type {
   ParsedCustomSubagent,
   ParsedRunRequest,
 } from './protocol/types'
+import { compareTextByCodepoint } from './deterministicOrder'
 
 const CURSOR_RULE_SOURCE_TEAM = 1
 const CURSOR_RULE_SOURCE_USER = 2
@@ -589,11 +590,11 @@ export function collectReadContextAttachments(
     .filter(rule => isAutoAttachedRule(rule, state.workspacePaths))
     .filter(rule => !!rule.fullPath && !state.readPaths.has(posix.normalize(normalizePath(rule.fullPath))))
     .filter(rule => ruleMatchesReadPath(rule, normalizedReadPath))
-    .sort((left, right) => left.fullPath.localeCompare(right.fullPath))
+    .sort((leftRule, rightRule) => compareTextByCodepoint(leftRule.fullPath, rightRule.fullPath))
   const skills = state.agentSkills
     .filter(skill => !state.readPaths.has(posix.normalize(normalizePath(skill.fullPath))))
     .filter(skill => skillMatchesReadPath(skill, normalizedReadPath, state.workspacePaths))
-    .sort((left, right) => left.fullPath.localeCompare(right.fullPath))
+    .sort((leftSkill, rightSkill) => compareTextByCodepoint(leftSkill.fullPath, rightSkill.fullPath))
 
   for (const rule of rules)
     state.readPaths.add(posix.normalize(normalizePath(rule.fullPath)))

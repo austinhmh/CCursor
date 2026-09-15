@@ -1,5 +1,6 @@
 import type { LLMTool } from '../llm/types'
 import type { ParsedCustomSubagent } from './protocol/types'
+import { compareTextByCodepoint } from './deterministicOrder'
 
 function cloneSchema(schema: Record<string, unknown>): Record<string, unknown> {
   return JSON.parse(JSON.stringify(schema)) as Record<string, unknown>
@@ -30,7 +31,7 @@ export function contextualizeSubagentTools(
 ): LLMTool[] {
   const available = customSubagents
     .filter(subagent => subagent.name.length > 0)
-    .sort((left, right) => left.name.localeCompare(right.name))
+    .sort((left, right) => compareTextByCodepoint(left.name, right.name))
   if (available.length === 0)
     return tools
 

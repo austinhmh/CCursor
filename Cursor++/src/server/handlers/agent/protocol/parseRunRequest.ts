@@ -1,7 +1,11 @@
-import type { IdeFile, ParsedCursorRule, ParsedRunRequest } from './types'
+import type { IdeFile, ParsedCursorRule, ParsedRunRequest, StablePromptContext } from './types'
 import { listKnowledgeItems } from '../../../config/knowledgeBaseStore'
 import { logger } from '../../../logger'
+import { blobIdFromWireBytes } from '../blob'
+import { getCachedBlob } from '../blobStore'
+import { compareTextByCodepoint } from '../deterministicOrder'
 import { emptyParsed, toBytes } from './shared'
+import { pickPromptContext } from '../requestContextSnapshot'
 import {
   categorizeCursorRules,
   isSkillPath,
@@ -87,8 +91,32 @@ ${blocks.join('\n\n')}
 </agent_notification>`
 }
 
+function parseWireBlobIdentifier(raw: unknown, allowTextFallback = false): string | undefined {
+  if (allowTextFallback && typeof raw === 'string' && getCachedBlob(raw) !== undefined)
+    return raw
+
+  const identifierBytes = toBytes(raw)
+  if (!identifierBytes
+    || (allowTextFallback
+      && typeof raw === 'string'
+      && Buffer.from(identifierBytes).toString('base64') !== raw)) {
+    return allowTextFallback && typeof raw === 'string' ? raw : undefined
+  }
+  try {
+    return blobIdFromWireBytes(identifierBytes)
+  }
+  catch (error) {
+    if (allowTextFallback && typeof raw === 'string')
+      return raw
+    throw error
+  }
+}
+
 /** 解析 runRequest protobuf → ParsedRunRequest */
-export function parseRunRequest(msg: Record<string, unknown>): ParsedRunRequest {
+export function parseRunRequest(
+  msg: Record<string, unknown>,
+  restoredContext?: StablePromptContext,
+): ParsedRunRequest {
   const runRequest = msg.runRequest as Record<string, unknown> | undefined
   if (!runRequest) {
     return emptyParsed()
@@ -185,8 +213,11 @@ export function parseRunRequest(msg: Record<string, unknown>): ParsedRunRequest 
   const inlineRequestContext = (userAction?.requestContext
     ?? resumeAction?.requestContext
     ?? executePlanAction?.requestContext) as Record<string, unknown> | undefined
-  const requestContext = inlineRequestContext
+  const originalRequestContext = inlineRequestContext
     ?? (requestContextParts?.dynamicContext as Record<string, unknown> | undefined)
+  const requestContext = restoredContext
+    ? { ...(originalRequestContext ?? {}), ...restoredContext }
+    : originalRequestContext
 
   if (requestContextParts) {
     logger.debug({
@@ -681,12 +712,7 @@ export function parseRunRequest(msg: Record<string, unknown>): ParsedRunRequest 
       return { data: e.data }
     }
     if (e.blobId) {
-      const raw = e.blobId
-      const blobId = raw instanceof Uint8Array
-        ? Buffer.from(raw).toString('utf-8')
-        : typeof raw === 'string'
-          ? (() => { try { return Buffer.from(raw, 'base64').toString('utf-8') } catch { return raw } })()
-          : ''
+      const blobId = parseWireBlobIdentifier(e.blobId, true) ?? ''
       return { blobId }
     }
     // protobuf-es oneof 形态:{ dataOrBlobId: { case, value } }
@@ -695,9 +721,7 @@ export function parseRunRequest(msg: Record<string, unknown>): ParsedRunRequest 
       return { data: dob.value }
     }
     if (dob?.case === 'blobId' && dob.value) {
-      const blobId = dob.value instanceof Uint8Array
-        ? Buffer.from(dob.value).toString('utf-8')
-        : String(dob.value)
+      const blobId = parseWireBlobIdentifier(dob.value, true) ?? ''
       return { blobId }
     }
     return {}
@@ -755,6 +779,7 @@ export function parseRunRequest(msg: Record<string, unknown>): ParsedRunRequest 
         : baseUserText,
     modelId: (requestedModel?.modelId as string) || (modelDetails?.modelId as string) || '',
     conversationId: (runRequest.conversationId as string) ?? '',
+    promptContext: requestContext ? pickPromptContext(requestContext) : undefined,
     requestContextTransport: requestContextParts
       ? (inlineRequestContext ? 'dual' : 'ref_only')
       : 'legacy',
@@ -819,11 +844,13 @@ export function parseRunRequest(msg: Record<string, unknown>): ParsedRunRequest 
     skillsBlobId: inlineRequestContext ? undefined : toBytes(requestContextParts?.skillsBlobId),
     subagentsBlobId: inlineRequestContext ? undefined : toBytes(requestContextParts?.subagentsBlobId),
     mcpsBlobId: inlineRequestContext ? undefined : toBytes(requestContextParts?.mcpsBlobId),
-    supportsMcpAuth: requestContext?.supportsMcpAuth === true,
+    supportsMcpAuth: typeof requestContext?.supportsMcpAuth === 'boolean'
+      ? requestContext.supportsMcpAuth
+      : undefined,
     mcpMetaTool,
     mcpTools: (() => {
       const seenNames = new Set<string>()
-      return mergedMcpTools.map((t) => {
+      const normalizedTools = mergedMcpTools.map((t) => {
         const rawName = (t.name as string) ?? ''
         const normalizedName = normalizeMcpToolName(rawName, seenNames)
         seenNames.add(normalizedName)
@@ -844,6 +871,8 @@ export function parseRunRequest(msg: Record<string, unknown>): ParsedRunRequest 
           serverIdentifier: resolveMcpServerIdentifier(rawName, toolName, providerIdentifier, serverIdentifierByName),
         }
       })
+      return normalizedTools.sort((leftTool, rightTool) =>
+        compareTextByCodepoint(leftTool.name, rightTool.name))
     })(),
     mcpInstructions,
     ideState,
@@ -867,27 +896,12 @@ export function parseRunRequest(msg: Record<string, unknown>): ParsedRunRequest 
     readPaths: Array.isArray(conversationState?.readPaths)
       ? conversationState.readPaths.filter((path): path is string => typeof path === 'string')
       : [],
-    // rootPromptMessagesJson 包含对话历史的所有 blob IDs。
-    // ConversationStateStructure (checkpoint) 中是 bytes[] (T:12),
-    // ConversationState (runRequest) 中是 string[] (T:9)。
-    // protobuf-es 将 bytes → string 时做了 base64 encode,
-    // 所以收到的 string 需要 base64 decode 还原为原始 blobId。
+    // Preserve native 32-byte identifiers and historical UTF-8 identifiers.
     historyBlobIds: (() => {
       const raw = conversationState?.rootPromptMessagesJson
       if (!raw || !Array.isArray(raw))
         return []
-      const ids = raw.map((v: unknown) => {
-        if (typeof v !== 'string')
-          return String(v)
-        // base64 decode: Server 存入 TextEncoder.encode(blobId) → bytes,
-        // Client 回传时 protobuf-es 对 bytes 做 base64 → 这里 decode 还原
-        try {
-          return Buffer.from(v, 'base64').toString('utf-8')
-        }
-        catch {
-          return v
-        }
-      })
+      const ids = raw.map(value => parseWireBlobIdentifier(value)).filter((id): id is string => id !== undefined)
       if (ids.length > 0) {
         logger.debug({ first: ids[0], count: ids.length }, '[SESSION] historyBlobIds extracted')
       }
@@ -897,46 +911,19 @@ export function parseRunRequest(msg: Record<string, unknown>): ParsedRunRequest 
       const raw = conversationState?.turns
       if (!raw || !Array.isArray(raw))
         return []
-      return raw.map((v: unknown) => {
-        if (typeof v !== 'string')
-          return String(v)
-        try {
-          return Buffer.from(v, 'base64').toString('utf-8')
-        }
-        catch {
-          return v
-        }
-      })
+      return raw.map(value => parseWireBlobIdentifier(value)).filter((id): id is string => id !== undefined)
     })(),
     historyTurns: (() => {
       const raw = conversationState?.turns
       if (!raw || !Array.isArray(raw))
         return []
-      return raw.map((v: unknown) => {
-        if (typeof v !== 'string')
-          return String(v)
-        try {
-          return Buffer.from(v, 'base64').toString('utf-8')
-        }
-        catch {
-          return v
-        }
-      })
+      return raw.map(value => parseWireBlobIdentifier(value)).filter((id): id is string => id !== undefined)
     })(),
     historySummaryArchiveIds: (() => {
       const raw = conversationState?.summaryArchives
       if (!raw || !Array.isArray(raw))
         return []
-      return raw.map((v: unknown) => {
-        if (typeof v !== 'string')
-          return String(v)
-        try {
-          return Buffer.from(v, 'base64').toString('utf-8')
-        }
-        catch {
-          return v
-        }
-      })
+      return raw.map(value => parseWireBlobIdentifier(value)).filter((id): id is string => id !== undefined)
     })(),
     historyTokenDetails: (() => {
       const tokenDetails = conversationState?.tokenDetails as Record<string, unknown> | undefined

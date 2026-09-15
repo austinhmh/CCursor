@@ -3,9 +3,11 @@ import type { LLMMessage } from '../handlers/llm/types'
 import { unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fromBinary } from '@bufbuild/protobuf'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { resetAgentDatabaseForTests } from '../database/sqlite'
-import { encodeBlob } from '../handlers/agent/blob'
+import { ConversationSummaryArchiveSchema } from '../gen/agent_v1_pb'
+import { decodeBlob, encodeBlob } from '../handlers/agent/blob'
 import { cacheBlob, resetBlobCacheForTests } from '../handlers/agent/blobStore'
 import { createCompactionArtifacts, estimateMessagesTokens, formatMessageForSummary, planCompaction } from '../handlers/agent/compactionStrategy'
 import { hydrateHistoryEntries, isSummaryBlobMessage } from '../handlers/agent/historyManager'
@@ -200,6 +202,82 @@ it('createCompactionArtifacts preserves previous summary archive IDs', () => {
   expect(artifacts.nextSummaryArchiveIds.includes('old-archive-1')).toBeTruthy()
   expect(artifacts.nextSummaryArchiveIds.includes('old-archive-2')).toBeTruthy()
   expect(artifacts.nextSummaryArchiveIds.length >= 3).toBeTruthy() // old + new
+})
+
+it('createCompactionArtifacts carries the latest prompt snapshot into the summary root', () => {
+  const system = makeBlobEntry('system', 'system')
+  const preamble = makeBlobEntry('user', '<user_info>stable</user_info>')
+  const snapshottedUser = makeBlobEntry('user', 'user with snapshot', {
+    providerOptions: {
+      cursor: {
+        messageKind: 'turn',
+        cursorDynamicToolNames: ['WebFetch', 'WebSearch'],
+        promptSnapshot: { version: 1, context: { rulesInfoComplete: true } },
+      },
+    },
+  })
+  const assistant = makeBlobEntry('assistant', 'assistant response')
+  const artifacts = createCompactionArtifacts({
+    plan: {
+      leading: [system, preamble],
+      summarizeEntries: [snapshottedUser, assistant],
+      keepTail: [],
+    },
+    summaryText: 'summary',
+    previousSummaryArchiveIds: ['parent-archive'],
+    promptSupportsMcpAuth: true,
+  })
+
+  const summaryRoot = decodeBlob(artifacts.summaryBlobData) as Record<string, any>
+  expect(summaryRoot.providerOptions.cursor).toMatchObject({
+    isSummary: true,
+    messageKind: 'summary',
+    promptSchemaEpoch: 1,
+    requestPurpose: 'post-compaction',
+    parentSummaryArchiveIds: ['parent-archive'],
+    cursorDynamicToolNames: ['WebFetch', 'WebSearch'],
+    promptSupportsMcpAuth: true,
+    promptSnapshot: { version: 1, context: { rulesInfoComplete: true } },
+  })
+})
+
+it('repeated compaction archives the parent summary root instead of filtering its lineage', () => {
+  const parentSummary = makeBlobEntry('assistant', 'Previous conversation summary:\nparent', {
+    providerOptions: {
+      cursor: {
+        isSummary: true,
+        messageKind: 'summary',
+        sourceKeys: ['id:original-user'],
+        sourceTextHashes: { 'original-user': 'original-hash' },
+      },
+    },
+  })
+  const newUser = makeBlobEntry('user', '<user_query>\nnew user detail\n</user_query>', {
+    providerOptions: { cursor: { messageKind: 'turn', id: 'new-user' } },
+  })
+  const artifacts = createCompactionArtifacts({
+    plan: {
+      leading: [],
+      summarizeEntries: [parentSummary, newUser],
+      keepTail: [],
+    },
+    summaryText: 'child summary',
+    previousSummaryArchiveIds: ['parent-archive'],
+  })
+
+  const archive = fromBinary(ConversationSummaryArchiveSchema, artifacts.archiveBlobs[0].blobDataRaw!)
+  expect(archive.summarizedMessages.map(identifier => Buffer.from(identifier).toString('base64')))
+    .toContain(Buffer.from(parentSummary.blobId.slice('sha256:'.length), 'base64').toString('base64'))
+  expect(artifacts.nextSummaryArchiveIds).toContain('parent-archive')
+
+  const childSummary = decodeBlob(artifacts.summaryBlobData) as Record<string, any>
+  expect(childSummary.providerOptions.cursor.sourceKeys).toEqual(expect.arrayContaining([
+    'id:original-user',
+    'id:new-user',
+  ]))
+  expect(childSummary.providerOptions.cursor.sourceTextHashes).toMatchObject({
+    'original-user': 'original-hash',
+  })
 })
 
 // ─── hydrateHistoryEntries tests ───

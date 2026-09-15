@@ -1,4 +1,4 @@
-import type { LLMMessage } from '../handlers/llm/types'
+import type { HistoryRebuildResult } from '../handlers/agent/historyManager'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -131,7 +131,7 @@ describe('agent orchestrator / history rebuild integration', () => {
     })
   })
 
-  it('rebuildConversationHistory replaces restored provider-specific scaffold with current provider scaffold', async () => {
+  it('preserves a legacy provider scaffold and appends only the new user turn', async () => {
     await withTempAgentDatabase(async () => {
       const oldSystem = encodeBlob({ role: 'system', content: 'OpenAI system prompt mentions ApplyPatch and ReadFile' })
       const oldPreamble = encodeBlob({ role: 'user', content: '<user_info>old provider preamble with ReadFile</user_info>' })
@@ -148,13 +148,11 @@ describe('agent orchestrator / history rebuild integration', () => {
         systemMessage: { role: 'system', content: 'Anthropic system prompt uses Read and must not mention ApplyPatch' },
         preambleUserMessage: { role: 'user', content: '<user_info>new provider preamble with Read</user_info>' },
         currentUserMessage: { role: 'user', content: '继续' },
-        systemContent: 'Anthropic system prompt uses Read and must not mention ApplyPatch',
-        preambleUserContent: '<user_info>new provider preamble with Read</user_info>',
         sendSystemScaffoldBlob: noopFrames(),
         sendOrderedBlob: noopFrames(),
       })
 
-      let result: { messages: LLMMessage[], insertedPrependUserTexts: string[] } | undefined
+      let result: HistoryRebuildResult | undefined
       for (;;) {
         const next = iterator.next()
         if (next.done) {
@@ -163,14 +161,16 @@ describe('agent orchestrator / history rebuild integration', () => {
         }
       }
 
-      expect(result?.messages[0]).toEqual({ role: 'system', content: 'Anthropic system prompt uses Read and must not mention ApplyPatch' })
-      expect(result?.messages[1]).toEqual({ role: 'user', content: '<user_info>new provider preamble with Read</user_info>' })
-      expect(result?.messages[2]).toEqual({ role: 'user', content: 'history user' })
-      expect(result?.messages[3]).toEqual({ role: 'user', content: '继续' })
+      expect(result?.rootBlobIds.slice(0, 3)).toEqual([oldSystem.blobId, oldPreamble.blobId, historyUser.blobId])
+      expect(result?.prefixRelation).toBe('append-only')
+      expect(result?.messages[0]).toMatchObject({ role: 'system', content: 'OpenAI system prompt mentions ApplyPatch and ReadFile' })
+      expect(result?.messages[1]).toMatchObject({ role: 'user', content: '<user_info>old provider preamble with ReadFile</user_info>' })
+      expect(result?.messages[2]).toMatchObject({ role: 'user', content: 'history user' })
+      expect(result?.messages[3]).toMatchObject({ role: 'user', content: '继续' })
     })
   })
 
-  it('rebuilt legacy anthropic history is repaired to canonical form and can continue across anthropic/openai/gemini', async () => {
+  it('keeps legacy roots unchanged while provider transforms repair them for each backend', async () => {
     await withTempAgentDatabase(async () => {
       const { system, preamble, assistant, legacyUserToolResults } = buildLegacyAnthropicHistoryBlobs()
       for (const blob of [system, preamble, assistant, legacyUserToolResults]) {
@@ -185,13 +185,11 @@ describe('agent orchestrator / history rebuild integration', () => {
         systemMessage: { role: 'system', content: 'sys prompt' },
         preambleUserMessage: { role: 'user', content: '<user_info>env</user_info>' },
         currentUserMessage: { role: 'user', content: '继续' },
-        systemContent: 'sys prompt',
-        preambleUserContent: '<user_info>env</user_info>',
         sendSystemScaffoldBlob: noopFrames(),
         sendOrderedBlob: noopFrames(),
       })
 
-      let result: { messages: LLMMessage[], insertedPrependUserTexts: string[] } | undefined
+      let result: HistoryRebuildResult | undefined
       for (;;) {
         const next = iterator.next()
         if (next.done) {
@@ -202,22 +200,21 @@ describe('agent orchestrator / history rebuild integration', () => {
 
       expect(result).toBeDefined()
       expect(result?.insertedPrependUserTexts).toEqual([])
-      expect(result?.messages).toEqual([
-        { role: 'system', content: 'sys prompt' },
-        { role: 'user', content: '<user_info>env</user_info>' },
-        {
-          role: 'assistant',
-          content: [
-            { type: 'text', text: '我先查一下。' },
-            { type: 'tool_use', id: 'call_A', name: 'Read', input: { path: 'a.ts' } },
-            { type: 'tool_use', id: 'call_B', name: 'Grep', input: { path: '.', pattern: 'x' } },
-          ],
-        },
-        { role: 'tool', toolCallId: 'call_A', toolName: 'Read', content: 'read result' },
-        { role: 'tool', toolCallId: 'call_B', toolName: 'Grep', content: 'grep result' },
-        { role: 'user', content: [{ type: 'text', text: '继续分析这些结果' }] },
-        { role: 'user', content: '继续' },
+      expect(result?.rootBlobIds.slice(0, 4)).toEqual([
+        system.blobId,
+        preamble.blobId,
+        assistant.blobId,
+        legacyUserToolResults.blobId,
       ])
+      expect(result?.prefixRelation).toBe('append-only')
+      expect(result?.messages).toHaveLength(5)
+      expect(result?.messages[3]).toMatchObject({
+        role: 'user',
+        content: expect.arrayContaining([
+          expect.objectContaining({ type: 'tool_result', toolUseId: 'call_A' }),
+          expect.objectContaining({ type: 'tool_result', toolUseId: 'call_B' }),
+        ]),
+      })
 
       const anthropicCompiled = transformMessages(result!.messages, 'anthropic')
       const anthropicEncoded = encodeAnthropicRequestMessages(anthropicCompiled)

@@ -204,6 +204,48 @@ describe('transformMessages — thinking 降级', () => {
     expect(blocks[0].signature).toBe('encrypted_sig_data')
   })
 
+  it('openai-responses 从同模型 system prompt 恢复旧历史缺失的 sourceModel', () => {
+    const signature = JSON.stringify({
+      type: 'reasoning',
+      id: 'rs_legacy_restart',
+      encrypted_content: 'encrypted-payload',
+      summary: [],
+    })
+    const messages: LLMMessage[] = [
+      { role: 'system', content: 'You are GPT-5.6-SOL.\n\nStable prompt.' },
+      { role: 'assistant', content: [
+        { type: 'thinking', text: '', signature },
+        { type: 'text', text: 'Visible answer' },
+      ] },
+    ]
+
+    const result = transformMessages(messages, 'openai-responses', undefined, 'gpt-5.6-sol')
+    const blocks = result[1].content as any[]
+    expect(blocks[0]).toMatchObject({
+      type: 'thinking',
+      signature,
+      sourceModel: 'openai-responses:gpt-5.6-sol',
+    })
+  })
+
+  it('openai-responses 不跨模型恢复旧历史缺失的 sourceModel', () => {
+    const signature = JSON.stringify({
+      type: 'reasoning',
+      id: 'rs_other_model',
+      encrypted_content: 'encrypted-payload',
+      summary: [],
+    })
+    const messages: LLMMessage[] = [
+      { role: 'system', content: 'You are GPT-5.4.\n\nOld prompt.' },
+      { role: 'assistant', content: [
+        { type: 'thinking', text: 'Legacy reasoning', signature },
+      ] },
+    ]
+
+    const result = transformMessages(messages, 'openai-responses', undefined, 'gpt-5.6-sol')
+    expect(result[1].content).toEqual([{ type: 'text', text: 'Legacy reasoning' }])
+  })
+
   it('openai-responses 跨模型降级 thinking', () => {
     const messages: LLMMessage[] = [
       { role: 'assistant', content: [

@@ -98,9 +98,7 @@ export class AnthropicProvider implements LLMProvider {
             params.tools = tools;
         }
 
-        // effort 参数官方允许独立于 thinking 使用 (控制整体 token 消耗 + tool 调用详略),
-        // 因此 thinkingLevel 不受 request.thinking 的 gate 限制 —— 只要配了就发。
-        if (request.thinkingLevel) {
+        if (request.thinking === true && request.thinkingLevel) {
             params.output_config = {
                 effort: mapThinkingLevelToAnthropicEffort(request.thinkingLevel),
             };

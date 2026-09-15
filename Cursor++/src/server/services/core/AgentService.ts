@@ -26,6 +26,7 @@ import { toJson } from '@bufbuild/protobuf'
 import { ConnectError } from '@connectrpc/connect'
 import { AgentClientMessageSchema, AgentService } from '../../gen/agent_v1_pb'
 import { handleRunRequest } from '../../handlers/agent/agentOrchestrator'
+import { blobIdFromWireBytes } from '../../handlers/agent/blob'
 import { cacheBlob } from '../../handlers/agent/blobStore'
 import { registerCloneLineage } from '../../handlers/agent/cloneRegistry'
 import { ModelNotFoundError } from '../../handlers/models/mapper'
@@ -109,7 +110,7 @@ export default (router: ConnectRouter) => {
             if (next.done)
               break
             const msg = toJson(AgentClientMessageSchema, next.value) as Record<string, unknown>
-            if ('clientHeartbeat' in msg || 'kvClientMessage' in msg)
+            if ('clientHeartbeat' in msg)
               continue
             pushSessionMessage(session, msg)
           }
@@ -251,12 +252,13 @@ export default (router: ConnectRouter) => {
      *   - selectedContext.selected_pull_requests.blob_id / git_pr_diff_selections.blob_id
      *
      * 客户端在发 RunRequest **之前**会先 chunk(≤100 条/批)上传 blobs,
-     * Server 把每条存进 blobCache,key 为 utf-8 decode 后的 blob id 字符串,
+     * Server 把每条存进 blobCache,key 为无损内部 blob id 字符串,
      * value 为 base64 encoded bytes。下游 parseRunRequest + resolveExtraContextBlobs
      * 直接从 blobCache 命中。
      *
      * 编码对齐 (与 parseRunRequest.ts 里的 extraContextEntries.blob_id 解码一致):
-     *   - blob.id (bytes) → TextDecoder.decode → utf-8 string 作为 cache key
+     *   - 32-byte native ID → sha256:<base64> 内部 key
+     *   - historical textual ID → 原 UTF-8 文本 key
      *   - blob.value (bytes) → base64 string 作为 cache value
      *
      * 分片语义:
@@ -269,7 +271,7 @@ export default (router: ConnectRouter) => {
       for (const blob of blobs) {
         if (!blob.id || blob.id.length === 0)
           continue
-        const blobId = Buffer.from(blob.id).toString('utf-8')
+        const blobId = blobIdFromWireBytes(blob.id)
         const blobData = Buffer.from(blob.value ?? new Uint8Array()).toString('base64')
         cacheBlob(blobId, blobData)
         cached++

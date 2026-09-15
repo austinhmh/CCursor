@@ -4,9 +4,11 @@ import { llmMessageToBlobMessage, normalizeBlobMessage, restoreBlobMessageToLLMM
 import {
   encodeAnthropicRequestMessages,
   encodeGeminiRequestMessages,
+  encodeResponsesInput,
   openAIChatConversationCodec,
 } from '../handlers/llm/conversationCodec'
 import { normalizeStoredTranscript } from '../handlers/llm/semanticConversation'
+import { transformMessages } from '../handlers/llm/transformMessages'
 
 it('transcript normalization preserves tool-result toolName and error flags', () => {
   const normalized = normalizeBlobMessage({
@@ -47,6 +49,76 @@ it('stored transcript normalization keeps reasoning signatures and semantic tool
     throw new Error('expected assistant turn')
   expect(turns[0].reasoningBlocks[0]?.signature).toBe('sig-1')
   expect(turns[0].toolCalls[0]?.toolName).toBe('ReadFile')
+})
+
+it('preserves OpenAI reasoning source identity across a blob round trip', () => {
+  const reasoningItem = {
+    type: 'reasoning',
+    id: 'rs_restart_cache',
+    encrypted_content: 'encrypted-reasoning-payload',
+    summary: [],
+  }
+  const sourceModel = 'openai-responses:gpt-5.6-sol'
+  const blob = normalizeBlobMessage(llmMessageToBlobMessage({
+    role: 'assistant',
+    content: [{
+      type: 'thinking',
+      text: '',
+      signature: JSON.stringify(reasoningItem),
+      sourceModel,
+    }],
+  }))
+
+  const restored = restoreBlobMessageToLLMMessage(blob as unknown as Record<string, unknown>)
+  expect(restored).toBeTruthy()
+  expect(restored?.content[0]).toMatchObject({
+    type: 'thinking',
+    sourceModel,
+    signature: JSON.stringify(reasoningItem),
+  })
+
+  const replayedInput = encodeResponsesInput(transformMessages(
+    [restored!],
+    'openai-responses',
+    undefined,
+    'gpt-5.6-sol',
+  ))
+  expect(replayedInput.items).toEqual([reasoningItem])
+})
+
+it('adds one stable explicit cache breakpoint to the current human turn', () => {
+  const encoded = encodeResponsesInput([
+    {
+      role: 'user',
+      content: 'stable configuration',
+      providerOptions: { cursor: { messageKind: 'configuration' } },
+    },
+    {
+      role: 'user',
+      content: 'current request',
+      providerOptions: { cursor: { messageKind: 'turn' } },
+    },
+    { role: 'assistant', content: 'assistant response' },
+    {
+      role: 'user',
+      content: 'summarize now',
+      providerOptions: { cursor: { messageKind: 'compaction-instruction' } },
+    },
+  ], {
+    addStableSegmentCacheBreakpoint: true,
+  })
+
+  const serializedInput = JSON.stringify(encoded.items)
+  expect(serializedInput.match(/prompt_cache_breakpoint/g)).toHaveLength(1)
+  expect(encoded.items[1]).toMatchObject({
+    role: 'user',
+    content: [{
+      type: 'input_text',
+      text: 'current request',
+      prompt_cache_breakpoint: { mode: 'explicit' },
+    }],
+  })
+  expect(serializedInput).not.toMatch(/summarize now[^}]*prompt_cache_breakpoint/)
 })
 
 it('gemini provider encodes tool response with tool name for functionResponse replay', () => {

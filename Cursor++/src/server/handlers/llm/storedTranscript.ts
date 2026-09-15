@@ -13,12 +13,49 @@ export interface StoredMessage {
 export type StoredBlock
   = | { type: 'text', text: string }
     | { type: 'image', mimeType: string, data: string }
-    | { type: 'reasoning', text: string, signature?: string, providerOptions?: Record<string, unknown> }
+    | { type: 'reasoning', text: string, signature?: string, sourceModel?: string, providerOptions?: Record<string, unknown> }
     | { type: 'tool-call', toolCallId: string, toolName: string, args: Record<string, unknown> }
     | { type: 'tool-result', toolCallId: string, toolName?: string, result: string, isError?: boolean, structured?: unknown }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object'
+}
+
+const CURSOR_HISTORY_METADATA_FIELDS = [
+  'messageKind',
+  'formatVersion',
+  'id',
+  'promptSnapshot',
+  'isSummary',
+  'sourceKeys',
+  'sourceTextHashes',
+  'originalBlobId',
+  'promptSchemaEpoch',
+  'requestPurpose',
+  'preservedTailMessageCount',
+  'parentSummaryArchiveIds',
+  'cursorDynamicToolNames',
+  'cursorDynamicProfileEnabled',
+  'providerTools',
+  'providerSurfaceEpoch',
+  'promptSupportsMcpAuth',
+] as const
+
+export function pickHistoryProviderOptions(value: unknown): Record<string, unknown> | undefined {
+  if (!isRecord(value))
+    return undefined
+  const cursorMetadataSource = value.cursor
+  if (!isRecord(cursorMetadataSource))
+    return undefined
+
+  const cursorMetadata = Object.fromEntries(
+    CURSOR_HISTORY_METADATA_FIELDS
+      .filter(field => cursorMetadataSource[field] !== undefined)
+      .map(field => [field, structuredClone(cursorMetadataSource[field])]),
+  )
+  return Object.keys(cursorMetadata).length > 0
+    ? { cursor: cursorMetadata }
+    : undefined
 }
 
 export function normalizeStoredMessage(message: {
@@ -38,7 +75,7 @@ export function normalizeStoredMessage(message: {
       toolName: message.toolName,
       isError: message.isError,
       id: message.id,
-      providerOptions: message.providerOptions,
+      providerOptions: pickHistoryProviderOptions(message.providerOptions),
     }
   }
 
@@ -63,6 +100,7 @@ export function normalizeStoredMessage(message: {
           type: 'reasoning',
           text: typeof block.text === 'string' ? block.text : '',
           ...(typeof block.signature === 'string' ? { signature: block.signature } : {}),
+          ...(typeof block.sourceModel === 'string' ? { sourceModel: block.sourceModel } : {}),
           ...(isRecord(block.providerOptions) ? { providerOptions: block.providerOptions } : {}),
         })
         break
@@ -113,7 +151,7 @@ export function normalizeStoredMessage(message: {
     toolName: message.toolName,
     isError: message.isError,
     id: message.id,
-    providerOptions: message.providerOptions,
+    providerOptions: pickHistoryProviderOptions(message.providerOptions),
   }
 }
 
@@ -129,7 +167,7 @@ export function restoreStoredMessage(message: Record<string, unknown>): StoredMe
       toolName: typeof message.toolName === 'string' ? message.toolName : undefined,
       isError: typeof message.isError === 'boolean' ? message.isError : undefined,
       id: typeof message.id === 'string' ? message.id : undefined,
-      providerOptions: isRecord(message.providerOptions) ? message.providerOptions : undefined,
+      providerOptions: pickHistoryProviderOptions(message.providerOptions),
     }
   }
 
@@ -154,6 +192,7 @@ export function restoreStoredMessage(message: Record<string, unknown>): StoredMe
           type: 'reasoning',
           text: typeof block.text === 'string' ? block.text : '',
           ...(typeof block.signature === 'string' ? { signature: block.signature } : {}),
+          ...(typeof block.sourceModel === 'string' ? { sourceModel: block.sourceModel } : {}),
           ...(isRecord(block.providerOptions) ? { providerOptions: block.providerOptions } : {}),
         })
         break
@@ -204,11 +243,12 @@ export function restoreStoredMessage(message: Record<string, unknown>): StoredMe
     toolName: typeof message.toolName === 'string' ? message.toolName : undefined,
     isError: typeof message.isError === 'boolean' ? message.isError : undefined,
     id: typeof message.id === 'string' ? message.id : undefined,
-    providerOptions: isRecord(message.providerOptions) ? message.providerOptions : undefined,
+    providerOptions: pickHistoryProviderOptions(message.providerOptions),
   }
 }
 
 export function storedMessageToLLMMessage(message: StoredMessage): LLMMessage {
+  const providerOptions = pickHistoryProviderOptions(message.providerOptions)
   if (typeof message.content === 'string') {
     return {
       role: message.role,
@@ -216,6 +256,7 @@ export function storedMessageToLLMMessage(message: StoredMessage): LLMMessage {
       toolCallId: message.toolCallId,
       toolName: message.toolName,
       isError: message.isError,
+      ...(providerOptions ? { providerOptions } : {}),
     }
   }
 
@@ -233,6 +274,7 @@ export function storedMessageToLLMMessage(message: StoredMessage): LLMMessage {
           type: 'thinking',
           text: block.text,
           ...(block.signature ? { signature: block.signature } : {}),
+          ...(block.sourceModel ? { sourceModel: block.sourceModel } : {}),
           ...(block.providerOptions ? { providerOptions: block.providerOptions } : {}),
         })
         break
@@ -257,10 +299,12 @@ export function storedMessageToLLMMessage(message: StoredMessage): LLMMessage {
     toolCallId: message.toolCallId,
     toolName: message.toolName,
     isError: message.isError,
+    ...(providerOptions ? { providerOptions } : {}),
   }
 }
 
 export function llmMessageToStoredMessage(message: LLMMessage): StoredMessage {
+  const providerOptions = pickHistoryProviderOptions(message.providerOptions)
   if (typeof message.content === 'string') {
     return {
       role: message.role,
@@ -268,6 +312,7 @@ export function llmMessageToStoredMessage(message: LLMMessage): StoredMessage {
       toolCallId: message.toolCallId,
       toolName: message.toolName,
       isError: message.isError,
+      ...(providerOptions ? { providerOptions } : {}),
     }
   }
 
@@ -285,6 +330,7 @@ export function llmMessageToStoredMessage(message: LLMMessage): StoredMessage {
           type: 'reasoning',
           text: block.text,
           ...(typeof block.signature === 'string' ? { signature: block.signature } : {}),
+          ...(typeof block.sourceModel === 'string' ? { sourceModel: block.sourceModel } : {}),
           ...(block.providerOptions ? { providerOptions: block.providerOptions } : {}),
         })
         break
@@ -309,5 +355,6 @@ export function llmMessageToStoredMessage(message: LLMMessage): StoredMessage {
     toolCallId: message.toolCallId,
     toolName: message.toolName,
     isError: message.isError,
+    ...(providerOptions ? { providerOptions } : {}),
   }
 }

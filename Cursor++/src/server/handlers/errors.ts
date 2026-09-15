@@ -186,6 +186,12 @@ function inferRetryable(rawMessage: string): boolean {
   if (msg.includes('does not match pattern'))
     return false
 
+  if (msg.startsWith('request_context_invalid:')
+    || msg.startsWith('history_blob_invalid:')
+    || msg.startsWith('history_blob_mismatch:')) {
+    return false
+  }
+
   // 其他 — 可 retry
   return true
 }

@@ -140,13 +140,24 @@ describe('subagent selection contracts', () => {
     expect(child.clientFast).toBe(false)
     expect(child.contextTokenLimit).toBe(256000)
     const runtime = resolveProviderRuntime(child.modelId)
-    const prepared = runtime.prepareStreamRequest([{ role: 'user', content: 'Inspect' }], [], undefined, 'agent', { thinking: child.clientThinking, level: child.clientThinkingLevel }, 'child', true, child.clientFast, undefined, child.contextTokenLimit)
+    const prepared = runtime.prepareStreamRequest({
+      messages: [{ role: 'user', content: 'Inspect' }],
+      conversationId: 'child',
+      mode: 'agent',
+      thinkingOverride: {
+        thinking: child.clientThinking,
+        level: child.clientThinkingLevel,
+      },
+      isSubagent: true,
+      fastOverride: child.clientFast,
+      contextTokenLimitOverride: child.contextTokenLimit,
+    })
     expect(prepared.request.model).toBe(`api-${modelId}`)
     expect(prepared.request.thinkingLevel).toBe('high')
     expect(prepared.request.serviceTier).toBeUndefined()
     expect(prepared.request.anthropicBetas?.some(beta => beta.startsWith('fast-mode')) ?? false).toBe(false)
-    expect(runtime.prepareStreamRequest([], []).request.thinkingLevel).toBe('medium')
-    for await (const event of runtime.provider.stream(prepared.request))
+    expect(runtime.prepareStreamRequest({ messages: [], conversationId: 'default-thinking' }).request.thinkingLevel).toBeUndefined()
+    for await (const event of runtime.streamPreparedRequest(prepared))
       void event
     const payload = sdkRequests.requests[0]
     expect(payload.model).toBe(`api-${modelId}`)

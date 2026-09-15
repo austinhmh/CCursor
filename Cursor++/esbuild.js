@@ -1,9 +1,14 @@
 const esbuild = require("esbuild");
-const { cpSync, mkdirSync, readdirSync } = require("fs");
+const { createHash, randomUUID } = require("crypto");
+const { cpSync, mkdirSync, readFileSync, readdirSync, writeFileSync } = require("fs");
 const { join } = require("path");
 
 const production = process.argv.includes("--production");
 const watch = process.argv.includes("--watch");
+const buildStartedAt = new Date().toISOString();
+const buildId = production
+  ? `ccursor-${buildStartedAt.replace(/[-:.TZ]/g, "")}-${randomUUID()}`
+  : "development";
 
 // HUB_URL —— 字符串在 js-confuser 的 StringConcealing 下不可见
 const HUB_URL = "https://ccursor.cometix.dev";
@@ -34,6 +39,23 @@ function copyRuntimeAssets() {
   } catch (e) {
     console.warn("[build] gpt-tokenizer copy failed:", e.message);
   }
+}
+
+function writeBuildManifest() {
+  if (!production) return;
+
+  const extensionPath = join(__dirname, "dist", "extension.js");
+  const manifestPath = join(__dirname, "dist", "build-manifest.json");
+  const extensionSha256 = createHash("sha256")
+    .update(readFileSync(extensionPath))
+    .digest("hex");
+  writeFileSync(manifestPath, `${JSON.stringify({
+    protocolVersion: 1,
+    buildId,
+    builtAt: buildStartedAt,
+    extensionSha256,
+  }, null, 2)}\n`, { encoding: "utf8", mode: 0o644 });
+  console.log(`[build] build manifest written (${buildId})`);
 }
 
 /**
@@ -78,6 +100,7 @@ async function main() {
     define: {
       "import.meta.url": "undefined",
       __HUB_URL__: JSON.stringify(HUB_URL),
+      __CCURSOR_BUILD_ID__: JSON.stringify(buildId),
     },
     plugins: [
       {
@@ -122,6 +145,7 @@ async function main() {
     await Promise.all([extCtx.rebuild(), webCtx.rebuild()]);
     await Promise.all([extCtx.dispose(), webCtx.dispose()]);
     copyRuntimeAssets();
+    writeBuildManifest();
   }
 }
 

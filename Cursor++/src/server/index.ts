@@ -8,6 +8,7 @@ import cors from '@fastify/cors'
  * 在 extension host 进程内运行，通过 startServer/stopServer 管理生命周期。
  */
 import Fastify from 'fastify'
+import { getBuildIdentityStatus } from './buildIdentity'
 import { ensureProvidersFile } from './config/providersStore'
 import { ensureRoutesFile, loadRoutes, toggleByokMode } from './config/routesStore'
 import { closeAgentDatabase, initDatabase } from './database/sqlite'
@@ -294,7 +295,11 @@ export async function startServer(opts: StartServerOptions): Promise<{ host: str
   })
 
   // Fake auth endpoints
-  server.get('/health', async () => ({ ok: true, mode: 'byok' }))
+  server.get('/health', async () => ({
+    ok: true,
+    mode: 'byok',
+    ...getBuildIdentityStatus(),
+  }))
 
   server.get('/auth/full_stripe_profile', async () => ({
     membershipType: 'ultra',

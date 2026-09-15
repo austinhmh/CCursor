@@ -247,8 +247,35 @@ function toAnthropicToolResultMessage(toolMessages: LLMMessage[], toolUses: Arra
   }
 }
 
+function canInferLegacyOpenAIReasoningSource(
+  messages: LLMMessage[],
+  targetSourceModel: string | undefined,
+): boolean {
+  const sourcePrefix = 'openai-responses:'
+  if (!targetSourceModel?.startsWith(sourcePrefix))
+    return false
+  const targetModel = targetSourceModel.slice(sourcePrefix.length).replace(/-xhigh-fast$/i, '').toLowerCase()
+  const systemMessage = messages.find(message => message.role === 'system')
+  const systemText = systemMessage ? stringifyContent(systemMessage.content) : ''
+  const declaredModel = /^You are ([^\n]+)\.\n/.exec(systemText)?.[1]?.toLowerCase()
+  return declaredModel === targetModel
+}
+
+function isOpenAIReasoningSignature(signature: string): boolean {
+  try {
+    const reasoningItem = JSON.parse(signature) as Record<string, unknown>
+    return reasoningItem.type === 'reasoning'
+      && typeof reasoningItem.id === 'string'
+      && reasoningItem.id.length > 0
+  }
+  catch {
+    return false
+  }
+}
+
 function normalizeIdsAndThinking(messages: LLMMessage[], targetProvider: ProviderType, targetSourceModel?: string): { messages: LLMMessage[], idNormalizations: number, signedThinkingDowngraded: number } {
   const normalizeId = getNormalizer(targetProvider)
+  const canInferOpenAIReasoningSource = canInferLegacyOpenAIReasoningSource(messages, targetSourceModel)
   const toolCallIdMap = new Map<string, string>()
   let idNormalizations = 0
   let signedThinkingDowngraded = 0
@@ -301,12 +328,20 @@ function normalizeIdsAndThinking(messages: LLMMessage[], targetProvider: Provide
               }
             }
             else if (!block.sourceModel && block.signature) {
-              // 无 sourceModel 但有 signature — 来源不明, 同样按目标分化处理
-              signedThinkingDowngraded++
-              if (targetProvider === 'openai-responses') {
+              // 旧版本遗漏 sourceModel。仅当 managed system prompt 明确声明同一
+              // OpenAI Responses 模型，且 signature 是合法 reasoning item 时恢复。
+              if (targetProvider === 'openai-responses'
+                && targetSourceModel
+                && canInferOpenAIReasoningSource
+                && isOpenAIReasoningSignature(block.signature)) {
+                transformedContent.push({ ...block, sourceModel: targetSourceModel })
+              }
+              else if (targetProvider === 'openai-responses') {
+                signedThinkingDowngraded++
                 if (block.text) transformedContent.push({ type: 'text', text: block.text })
               }
               else {
+                signedThinkingDowngraded++
                 transformedContent.push({ type: 'thinking', text: block.text ?? '' })
               }
             }

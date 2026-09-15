@@ -2,15 +2,16 @@ import { randomUUID } from 'crypto';
 import type { AgentServerMessage } from '../../gen/agent_v1_pb';
 import { workspaceUris, type ParsedRunRequest } from './protocol';
 import type { AgentSession } from './session';
-import { heartbeat, checkpoint, kvMessage, summary, summaryCompleted, summaryStarted } from './stream';
+import { heartbeat, checkpoint, summaryCompleted, summaryStarted } from './stream';
 import { clampTokenDetails, computeContextUsagePercent } from './usage';
 import { resolveProviderRuntime } from '../llm';
-import { hydrateHistoryEntries, repairHistoryEntries } from './historyManager';
-import { createCompactionArtifacts, estimateMessagesTokens, formatMessageForSummary, planCompaction } from './compactionStrategy';
+import { hydrateHistoryEntries } from './historyManager';
+import { estimateMessagesTokens, planCompaction } from './compactionStrategy';
 import { executePreCompactHook } from './hookRuntime';
 import { persistConversationCheckpoint } from '../../database/checkpoints';
-import { SUMMARY_SYSTEM_PROMPT, buildSummaryUserMessage } from './summaryPrompt';
 import { logger } from '../../logger';
+import { configureAgentToolSurface, readStoredAgentPromptSurface, resolveProviderToolsForConversation } from './agentProviderRequest';
+import { executeTextCompaction } from './compactionRuntime';
 
 export async function* handleSummarizeAction(
     parsed: ParsedRunRequest,
@@ -19,7 +20,7 @@ export async function* handleSummarizeAction(
     const route = resolveProviderRuntime(parsed.modelId);
     const hydratedHistoryEntries = hydrateHistoryEntries(parsed.historyBlobIds);
     const missingHistoryBlobs = Math.max(0, parsed.historyBlobIds.length - hydratedHistoryEntries.length);
-    const historyEntries = repairHistoryEntries(hydratedHistoryEntries);
+    const historyEntries = hydratedHistoryEntries;
     const compactionPlan = planCompaction(historyEntries);
     const currentTokenDetails = clampTokenDetails(
         parsed.historyTokenDetails?.usedTokens ?? estimateMessagesTokens(historyEntries.map(entry => entry.message)),
@@ -67,7 +68,7 @@ export async function* handleSummarizeAction(
             missingHistoryBlobs,
         }, '[AGENT] summarizeAction skipped due to incomplete history');
 
-        persistConversationCheckpoint({
+        await persistConversationCheckpoint({
             kind: 'committed',
             conversationId: parsed.conversationId,
             rootBlobIds: parsed.historyBlobIds,
@@ -98,7 +99,7 @@ export async function* handleSummarizeAction(
     }
 
     if (compactionPlan.summarizeEntries.length === 0) {
-        persistConversationCheckpoint({
+        await persistConversationCheckpoint({
             kind: 'committed',
             conversationId: parsed.conversationId,
             rootBlobIds: parsed.historyBlobIds,
@@ -128,113 +129,61 @@ export async function* handleSummarizeAction(
         return;
     }
 
-    const summarySourceText = compactionPlan.summarizeEntries
-        .map(entry => formatMessageForSummary(entry.message))
-        .filter(text => text.length > 0)
-        .join('\n\n');
-
-    let summaryText = '';
-    const llmStartTime = Date.now();
-    logger.info({
-        conversationId: parsed.conversationId,
-        model: route.model,
-        sourceTextLen: summarySourceText.length,
-        summarizeEntries: compactionPlan.summarizeEntries.length,
-        keepTail: compactionPlan.keepTail.length,
-    }, '[SUMMARIZE] LLM summary starting');
-
-    let lastHeartbeatTime = Date.now();
-    try {
-        const llmStream = route.provider.stream({
-            model: route.model,
-            thinking: false,
-            messages: [
-                { role: 'system', content: SUMMARY_SYSTEM_PROMPT },
-                { role: 'user', content: buildSummaryUserMessage(summarySourceText) },
-            ],
-        });
-
-        for await (const event of llmStream) {
-            if (event.type === 'text_delta') {
-                summaryText += event.text;
-                yield summary(event.text);
-            }
-            // LLM 生成期间持续 yield heartbeat, 防止客户端 stall detector 误判
-            if (Date.now() - lastHeartbeatTime >= 4000) {
-                yield heartbeat();
-                lastHeartbeatTime = Date.now();
-            }
-        }
-    } catch (error) {
-        logger.warn({ error: (error as Error).message, durationMs: Date.now() - llmStartTime }, '[SUMMARIZE] LLM failed, falling back to local summary');
-    }
-
-    logger.info({
-        conversationId: parsed.conversationId,
-        summaryLen: summaryText.length,
-        durationMs: Date.now() - llmStartTime,
-    }, '[SUMMARIZE] LLM summary done');
-
-    summaryText = summaryText.trim();
-    if (!summaryText) {
-        summaryText = summarySourceText
-            .split('\n')
-            .map(line => line.trim())
-            .filter(Boolean)
-            .slice(0, 12)
-            .map(line => `- ${line.replace(/^-\s*/, '')}`)
-            .join('\n')
-            .slice(0, 4000);
-    }
-    if (!summaryText) {
-        summaryText = '- Prior conversation compacted.';
-    }
-
-    const artifacts = createCompactionArtifacts({
-        plan: compactionPlan,
-        summaryText,
-        previousSummaryArchiveIds: parsed.historySummaryArchiveIds,
+    const storedPromptSurface = readStoredAgentPromptSurface(historyEntries);
+    if (storedPromptSurface.supportsMcpAuth !== undefined)
+        parsed.supportsMcpAuth = storedPromptSurface.supportsMcpAuth;
+    const toolSurface = configureAgentToolSurface(parsed, route, {
+        cursorDynamicToolNames: storedPromptSurface.cursorDynamicToolNames,
+        clientSupportsDynamicProfile: storedPromptSurface.clientSupportsDynamicProfile,
     });
-
-    yield kvMessage(1, artifacts.summaryBlobId, artifacts.summaryBlobData);
-    for (const [index, archiveBlob] of artifacts.archiveBlobs.entries()) {
-        yield kvMessage(2 + index, archiveBlob.blobId, archiveBlob.blobData, archiveBlob.blobDataRaw);
-    }
-
-    const compactedUsedTokens = clampTokenDetails(
-        estimateMessagesTokens([
-            ...compactionPlan.leading.map(entry => entry.message),
-            { role: 'assistant', content: `Previous conversation summary:\n${artifacts.summaryText}` },
-            ...compactionPlan.keepTail.map(entry => entry.message),
-        ]),
-        currentTokenDetails.maxTokens,
-    );
-
-    persistConversationCheckpoint({
-        kind: 'committed',
-        conversationId: parsed.conversationId,
-        rootBlobIds: artifacts.nextRootBlobIds,
-        turnBlobIds: parsed.historyTurnBlobIds,
-        summaryArchiveIds: artifacts.nextSummaryArchiveIds,
-        tokenDetails: compactedUsedTokens,
-        mode: parsed.mode,
-        updatedAt: Date.now(),
-    });
-
-    yield checkpoint(
-        artifacts.nextRootBlobIds,
-        compactedUsedTokens.usedTokens,
-        compactedUsedTokens.maxTokens,
+    const currentProviderTools = route.listRuntimeTools(
+        toolSurface.llmVisibleMcpTools,
         parsed.mode,
-        undefined,
-        {
-            turnBlobIds: parsed.historyTurnBlobIds,
-            summaryArchiveIds: artifacts.nextSummaryArchiveIds,
-            workspaceUris: workspaceUris(parsed),
-            readPaths: parsed.readPaths,
-            modelName: route.model,
-            gitRepos: parsed.gitRepos?.map(r => ({ path: r.path, branchName: r.branchName })),
-        },
+        parsed.isSubagent,
+        toolSurface.disabledTools.size > 0 ? toolSurface.disabledTools : undefined,
+        toolSurface.runtimeBuiltinTools,
     );
-    yield summaryCompleted(hookMessage ?? 'Chat context summarized.');
+    const providerToolsForConversation = resolveProviderToolsForConversation(
+        storedPromptSurface.providerTools,
+        currentProviderTools,
+    );
+    const conversationTemplate = route.prepareStreamRequest({
+        messages: historyEntries.map(entry => entry.message),
+        conversationId: parsed.conversationId,
+        requestPurpose: 'conversation',
+        historyPrefixRelation: 'exact',
+        extraTools: toolSurface.llmVisibleMcpTools,
+        mode: parsed.mode,
+        thinkingOverride: {
+            thinking: parsed.clientThinking,
+            level: parsed.clientThinkingLevel,
+            budget: parsed.clientThinkingBudget,
+        },
+        isSubagent: parsed.isSubagent,
+        fastOverride: parsed.clientFast,
+        disabledTools: toolSurface.disabledTools.size > 0 ? toolSurface.disabledTools : undefined,
+        contextTokenLimitOverride: currentTokenDetails.maxTokens,
+        builtinToolsOverride: toolSurface.runtimeBuiltinTools,
+        providerToolsOverride: providerToolsForConversation,
+    });
+    let nextBlobId = 1;
+    const result = yield* executeTextCompaction({
+        parsed,
+        providerRuntime: route,
+        conversationTemplate,
+        compactionPlan,
+        previousSummaryArchiveIds: parsed.historySummaryArchiveIds,
+        turnBlobIds: parsed.historyTurnBlobIds,
+        currentUsedTokens: currentTokenDetails.usedTokens,
+        contextTokenLimit: currentTokenDetails.maxTokens,
+        readPaths: parsed.readPaths,
+        clientSupportsDynamicProfile: toolSurface.clientSupportsDynamicProfile,
+        allocateBlobId: () => nextBlobId++,
+    });
+    yield summaryCompleted(
+        hookMessage
+        ?? (result
+            ? 'Chat context summarized.'
+            : 'Compaction skipped because it produced no token reduction.'),
+    );
 }

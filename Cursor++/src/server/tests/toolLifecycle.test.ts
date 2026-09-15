@@ -52,6 +52,69 @@ it('finalizeInteractionTool finalizes without session using fallback raw tool re
   expect(first.value.message.value.message.case).toBe('toolCallCompleted')
 })
 
+it('runToolCall completes AskQuestion after receiving the matching interaction response', async () => {
+  const session = createEphemeralSession('ask-question-interaction')
+  pushSessionMessage(session, {
+    interactionResponse: {
+      id: 9,
+      askQuestionInteractionResponse: {
+        result: {
+          success: {
+            answers: [{
+              questionId: 'choice',
+              selectedOptionIds: ['first'],
+              freeformText: '',
+            }],
+          },
+        },
+      },
+    },
+  })
+
+  const messages: LLMMessage[] = []
+  const roundContext = createTestRoundContext(anthropicStateStrategy)
+  const frames: AgentServerMessage[] = []
+  for await (const frame of runToolCall({
+    toolCall: {
+      callId: 'call-ask-question',
+      name: 'AskQuestion',
+      input: {
+        title: 'Choose one',
+        questions: [{
+          id: 'choice',
+          prompt: 'Which option?',
+          options: [
+            { id: 'first', label: 'First' },
+            { id: 'second', label: 'Second' },
+          ],
+        }],
+      },
+    },
+    availableMcpTools: [],
+    conversationId: 'ask-question-conversation',
+    currentModelId: 'gpt-5',
+    round: 0,
+    session,
+    roundContext,
+    messages,
+    allocateExecMessageId: () => 1,
+    allocateInteractionId: () => 9,
+  })) {
+    frames.push(frame)
+  }
+
+  expect(frames.map((frame) => {
+    if (frame.message.case === 'interactionQuery')
+      return 'interactionQuery'
+    if (frame.message.case === 'interactionUpdate')
+      return frame.message.value.message.case
+    return frame.message.case
+  })).toEqual(['toolCallStarted', 'interactionQuery', 'toolCallCompleted'])
+  expect(roundContext.pendingToolResults).toHaveLength(1)
+  expect(roundContext.pendingToolResults[0].isError).toBeFalsy()
+  expect(roundContext.pendingToolResults[0].content).toContain('first')
+})
+
 it('finalizeExecTool finalizes generic exec tool result and returns completion frame', async () => {
   const session = createEphemeralSession('exec-finalize')
   pushSessionMessage(session, {

@@ -121,7 +121,7 @@ describe('buildPreambleUserMessage — Step 2 injection', () => {
   })
 
   it('emits manually attached Skills, docs, and cursor commands when present', () => {
-    const pre = preambleOf(buildMessages(stubParsed({
+    const current = currentUserOf(buildMessages(stubParsed({
       selectedSkills: [{
         fullPath: '/skills/a/SKILL.md',
         content: 'Follow the formatter workflow.',
@@ -136,31 +136,31 @@ describe('buildPreambleUserMessage — Step 2 injection', () => {
       documentations: [{ docId: 'react', name: 'React Docs' }],
       cursorCommands: [{ name: 'lint', content: 'eslint .' }],
     })))
-    expect(pre).toContain('<manually_attached_skills>')
-    expect(pre).toContain('Path: /skills/a/SKILL.md')
-    expect(pre).toContain('Follow the formatter workflow.')
+    expect(current).toContain('<manually_attached_skills>')
+    expect(current).toContain('Path: /skills/a/SKILL.md')
+    expect(current).toContain('Follow the formatter workflow.')
 
-    expect(pre).toContain('<attached_docs')
-    expect(pre).toContain('docId="react"')
-    expect(pre).toContain('name="React Docs"')
+    expect(current).toContain('<attached_docs')
+    expect(current).toContain('docId="react"')
+    expect(current).toContain('name="React Docs"')
 
-    expect(pre).toContain('<cursor_commands')
-    expect(pre).toContain('name="lint"')
-    expect(pre).toContain('eslint .')
+    expect(current).toContain('<cursor_commands')
+    expect(current).toContain('name="lint"')
+    expect(current).toContain('eslint .')
   })
 
   it('emits <extra_context> with inline data and a pending placeholder for blob entries', () => {
-    const pre = preambleOf(buildMessages(stubParsed({
+    const current = currentUserOf(buildMessages(stubParsed({
       extraContextEntries: [
         { data: 'inline piece one' },
         { blobId: 'blob-xyz' },
         { data: 'inline piece two' },
       ],
     })))
-    expect(pre).toContain('<extra_context')
-    expect(pre).toContain('inline piece one')
-    expect(pre).toContain('inline piece two')
-    expect(pre).toContain('<extra_context_pending blob_count="1" />')
+    expect(current).toContain('<extra_context')
+    expect(current).toContain('inline piece one')
+    expect(current).toContain('inline piece two')
+    expect(current).toContain('<extra_context_pending blob_count="1" />')
   })
 
   it('places IDE state before current query and keeps preamble ordering', () => {
@@ -184,13 +184,13 @@ describe('buildPreambleUserMessage — Step 2 injection', () => {
     const current = currentUserOf(messages)
     const ide = current.indexOf('<ide_state')
     const rules = pre.indexOf('<rules')
-    const attachedSkills = pre.indexOf('<manually_attached_skills>')
+    const attachedSkills = current.indexOf('<manually_attached_skills>')
     const mcp = pre.indexOf('<mcp_instructions')
     expect(ide).toBeGreaterThanOrEqual(0)
-    expect(current.indexOf('<user_query>')).toBeGreaterThan(ide)
+    expect(attachedSkills).toBeGreaterThan(ide)
+    expect(current.indexOf('<user_query>')).toBeGreaterThan(attachedSkills)
     expect(rules).toBeGreaterThanOrEqual(0)
-    expect(attachedSkills).toBeGreaterThan(rules)
-    expect(mcp).toBeGreaterThan(attachedSkills)
+    expect(mcp).toBeGreaterThan(rules)
   })
 
   it('keeps always rules eager, lists agentFetched rules, and defers fileGlobbed bodies to Read', () => {

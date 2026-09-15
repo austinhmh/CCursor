@@ -52,6 +52,7 @@ import {
   normalizeAgentSkill,
   normalizeCustomSubagent,
 } from './contextCatalog'
+import { compareTextByCodepoint } from './deterministicOrder'
 import { kvGetBlob } from './stream'
 import { waitForMessageMatchingWithHeartbeat } from './wait'
 
@@ -347,6 +348,8 @@ export function applyMcpsPart(parsed: ParsedRunRequest, part: FetchedMcpsPart): 
       })
     }
   }
+  parsed.mcpTools.sort((leftTool, rightTool) =>
+    compareTextByCodepoint(leftTool.name, rightTool.name))
 
   logger.info({
     mcpTools: parsed.mcpTools.length,

@@ -1,62 +1,99 @@
-/**
- * Summarization Prompt — 官方 Cursor summarize prompt（逆向提取）
- *
- * 通过 prompt injection probe 从官方 Cursor 服务端提取的完整 summarize 指令。
- * 详见 analysis/official-summarize-prompt-reverse.md
- *
- * 架构：
- * - SUMMARY_SYSTEM_PROMPT: LLM system message
- * - SUMMARY_USER_TEMPLATE: LLM user message 模板（包含 <summarization_request> 标签）
- * - buildSummaryUserMessage(): 将对话内容填入模板
- */
+export const SUMMARY_PROMPT_VERSION = 'v6-high-fidelity-handoff'
 
-export const SUMMARY_PROMPT_VERSION = 'v3.0-official';
+const MAX_BOUNDARY_START_CHARS = 1200
+const MAX_BOUNDARY_END_CHARS = 800
+const DETAILED_SUMMARY_SOURCE_TOKEN_THRESHOLD = 20_000
+const MINIMUM_DETAILED_SUMMARY_TOKENS = 4_000
+const MAXIMUM_MINIMUM_SUMMARY_TOKENS = 10_000
+const MINIMUM_TARGET_SUMMARY_TOKENS = 8_000
+const MAXIMUM_TARGET_SUMMARY_TOKENS = 24_000
 
-export const SUMMARY_SYSTEM_PROMPT = `You are an intelligent assistant, tasked with summarizing the following conversation. You MUST follow the instructions given in the <summarization_request> tags and summarize the conversation. This summary will be provided to another AI assistant to continue the task at hand, so you should align the summary with the task in the conversation.`;
-
-const SUMMARY_USER_TEMPLATE = `<conversation_transcript>
-{CONVERSATION}
-</conversation_transcript>
-
-<summarization_request>What you see above is the conversation so far, rendered as a transcript. Previous user messages, previous assistant messages, and tool calls are shown in tags, while the original system prompt has been removed. The content in the tags has been rendered exactly as it was in the original conversation.
-
-Your task is to create a detailed summary of the conversation so far, paying close attention to the user's explicit requests and your previous actions. This summary will be provided to another AI assistant to continue the task at hand, so you should align the summary with the task in the conversation above. So you should NEVER refer to summarization in your summary, just an output that could be used to continue the task.
-
-This summary should be thorough in capturing technical details, code patterns, and architectural decisions
-that would be essential for continuing development work without losing context.
-
-1. Chronologically analyze each message and section of the conversation. For each section thoroughly identify:
-   - The user's explicit requests and intents
-   - Your approach to addressing the user's requests
-   - Key decisions, technical concepts and code patterns
-   - Specific details like:
-   - file names
-   - full code snippets
-   - function signatures
-   - file edits
-- Errors that you ran into and how you fixed them
-- Pay special attention to specific user feedback that you received, especially if the user told you to do
-something differently.
-2. Double-check for technical accuracy and completeness, addressing each required element thoroughly.
-
-Your summary should include the following sections:
-
-1. Primary Request and Intent: Capture all of the user's explicit requests and intents in detail
-2. Key Technical Concepts: List all important technical concepts, technologies, and frameworks discussed.
-3. Files and Code Sections: Enumerate specific files and code sections examined, modified, or created. Pay special attention to the most recent messages and include full code snippets where applicable and include a summary of why this file read or edit is important.
-4. Errors and fixes: List all errors that you ran into, and how you fixed them. Pay special attention to specific user feedback that you received, especially if the user told you to do something differently.
-5. Problem Solving: Document problems solved and any ongoing troubleshooting efforts.
-6. All user messages: List ALL user messages that are not tool results or subagent prompts/results. These are critical for understanding the users' feedback and changing intent.
-7. Pending Tasks: Outline any pending tasks that you have explicitly been asked to work on.
-8. Current Work: Describe in detail precisely what was being worked on immediately before this summary request, paying special attention to the most recent messages from both user and assistant. Include file names and code snippets where applicable.
-9. Optional Next Step: List the next step that you will take that is related to the most recent work you were doing. IMPORTANT: ensure that this step is DIRECTLY in line with the user's explicit requests, and the task you were working on immediately before this summary request. If your last task was concluded, then only list next steps if they are explicitly in line with the users request. Do not start on tangential requests or really old requests that were already completed.
-
-If there is a next step, include direct quotes from the most recent conversation
-showing exactly what task you were working on and where you left off. This should be verbatim to ensure
-there's no drift in task interpretation.
-
-Please provide your summary based on the conversation so far, following this structure and ensuring precision and thoroughness in your response.</summarization_request>`;
-
-export function buildSummaryUserMessage(summarySourceText: string): string {
-    return SUMMARY_USER_TEMPLATE.replace('{CONVERSATION}', summarySourceText);
+export interface SummaryQualityTargets {
+  sourceTokenEstimate: number
+  minimumSummaryTokens: number
+  targetSummaryTokens: number
 }
+
+export function calculateSummaryQualityTargets(sourceTokenEstimate: number): SummaryQualityTargets {
+  if (sourceTokenEstimate < DETAILED_SUMMARY_SOURCE_TOKEN_THRESHOLD) {
+    return {
+      sourceTokenEstimate,
+      minimumSummaryTokens: 0,
+      targetSummaryTokens: Math.max(1_000, Math.ceil(sourceTokenEstimate * 0.15)),
+    }
+  }
+
+  return {
+    sourceTokenEstimate,
+    minimumSummaryTokens: Math.min(
+      MAXIMUM_MINIMUM_SUMMARY_TOKENS,
+      Math.max(MINIMUM_DETAILED_SUMMARY_TOKENS, Math.ceil(sourceTokenEstimate * 0.03)),
+    ),
+    targetSummaryTokens: Math.min(
+      MAXIMUM_TARGET_SUMMARY_TOKENS,
+      Math.max(MINIMUM_TARGET_SUMMARY_TOKENS, Math.ceil(sourceTokenEstimate * 0.08)),
+    ),
+  }
+}
+
+function escapeXmlText(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+}
+
+export function buildSummaryAppendInstruction(params: {
+  preservedTailMessageCount: number
+  preservedTailFirstMessage?: string
+  summarizedMessageCount?: number
+  qualityTargets?: SummaryQualityTargets
+  retryAfterShortSummaryTokens?: number
+}): string {
+  const boundaryText = params.preservedTailFirstMessage?.trim() ?? ''
+  const boundaryStart = boundaryText.slice(0, MAX_BOUNDARY_START_CHARS)
+  const boundaryEnd = boundaryText.length > MAX_BOUNDARY_START_CHARS
+    ? boundaryText.slice(-MAX_BOUNDARY_END_CHARS)
+    : ''
+  const preservedTailScope = params.preservedTailMessageCount > 0
+    ? `
+The final ${params.preservedTailMessageCount} stored messages are a preserved recent tail.
+Summarize only the conversation before that tail. Do not summarize or repeat the preserved tail.
+The preserved tail begins with the message identified by these exact excerpts:
+<preserved_tail_boundary>
+<start>${escapeXmlText(boundaryStart)}</start>${boundaryEnd ? `
+<end>${escapeXmlText(boundaryEnd)}</end>` : ''}
+</preserved_tail_boundary>`
+    : ''
+  const qualityRequirements = params.qualityTargets
+    ? `
+The source interval contains approximately ${params.qualityTargets.sourceTokenEstimate} tokens across ${params.summarizedMessageCount ?? 0} stored messages.
+Produce a dense, high-fidelity handoff targeting approximately ${params.qualityTargets.targetSummaryTokens} tokens.${params.qualityTargets.minimumSummaryTokens > 0
+      ? ` Do not return fewer than ${params.qualityTargets.minimumSummaryTokens} tokens unless the source genuinely contains less substantive information.`
+      : ''}${params.retryAfterShortSummaryTokens !== undefined
+      ? ` A previous attempt returned only ${params.retryAfterShortSummaryTokens} tokens and was rejected as too brief.`
+      : ''}
+
+Organize the handoff with explicit sections for:
+1. User goals, constraints, and decisions.
+2. Completed work and exact resulting state.
+3. Files, symbols, commands, APIs, identifiers, and configuration values.
+4. Errors, failed attempts, diagnostic evidence, and conclusions drawn from them.
+5. Tests and verification results, including exact numbers where available.
+6. Pending work, unresolved hypotheses, blockers, and the next concrete actions.
+
+Retain exact paths, function names, IDs, timestamps, measurements, limits, error strings, and important command results. Preserve causal reasoning and negative findings, not only final conclusions. Avoid generic prose and do not omit details merely to be concise.`
+    : ''
+
+  return `<summarization_request>
+Summarize the conversation above for another assistant.
+Preserve user requirements, decisions, files, errors, completed work, and pending tasks.
+${qualityRequirements}
+${preservedTailScope}
+Return text only. Do not call tools.
+</summarization_request>`
+}
+
+export const SUMMARY_APPEND_INSTRUCTION = buildSummaryAppendInstruction({
+  preservedTailMessageCount: 0,
+})

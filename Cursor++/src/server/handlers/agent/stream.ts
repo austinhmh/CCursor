@@ -64,6 +64,7 @@ import {
   WebSearchToolCallSchema,
   CommunicateUpdateToolCallSchema,
 } from '../../gen/agent_v1_pb'
+import { blobIdToWireBytes, isCanonicalBlobId } from './blob'
 import { logger, streamLogger } from '../../logger'
 import { AGENT_HEARTBEAT_INTERVAL_MS, IDLE_HINT_AFTER_MS } from './constants'
 import { mapPartialToolName } from './tools'
@@ -468,15 +469,38 @@ export function kvGetBlob(id: number, blobId: Uint8Array): AgentServerMessage {
  * - system scaffold blob 使用 id=0 (proto scalar default，JSON 中通常省略)
  * - 首个 ordered blob 从 id=1 开始
  *
- * blobData 分两种场景:
- *   - JSON blob (encodeBlob): base64 文本 → TextEncoder.encode → 客户端按原样存储
- *   - Protobuf blob (encodeBinaryBlob): blobDataRaw 直接传 raw protobuf bytes，
- *     客户端存 raw bytes，fork 时 fromBinary 可直接解析
- *
- * blobId 始终存的是 base64 文本的 UTF-8 字节（sha256 hash 的 base64 表示），
- * 与 checkpoint.turns / turn 内部引用保持一致。
+ * Cursor stores the exact supplied bytes. JSON uses raw UTF-8, protobuf uses
+ * raw binary, and new identifiers use native 32-byte SHA-256 values.
  */
-export function kvMessage(id: number | undefined, blobId: string, blobData: string, blobDataRaw?: Uint8Array): AgentServerMessage {
+export type BlobPayloadKind = 'native-json' | 'binary' | 'legacy-json'
+
+function resolveBlobPayloadBytes(
+  blobId: string,
+  blobData: string,
+  payloadKind: BlobPayloadKind,
+  binaryBytes?: Uint8Array,
+): Uint8Array {
+  if (payloadKind === 'legacy-json') {
+    if (isCanonicalBlobId(blobId))
+      throw new Error('history_blob_invalid: canonical identifier cannot carry legacy JSON bytes')
+    return Buffer.from(blobData, 'utf8')
+  }
+
+  if (payloadKind === 'native-json' && !isCanonicalBlobId(blobId))
+    throw new Error('history_blob_invalid: native JSON requires a canonical identifier')
+
+  return payloadKind === 'binary' && binaryBytes
+    ? binaryBytes
+    : Buffer.from(blobData, 'base64')
+}
+
+export function kvMessage(
+  id: number | undefined,
+  blobId: string,
+  blobData: string,
+  payloadKind: BlobPayloadKind = 'native-json',
+  binaryBytes?: Uint8Array,
+): AgentServerMessage {
   return create(AgentServerMessageSchema, {
     message: {
       case: 'kvServerMessage',
@@ -485,8 +509,8 @@ export function kvMessage(id: number | undefined, blobId: string, blobData: stri
         message: {
           case: 'setBlobArgs',
           value: {
-            blobId: new TextEncoder().encode(blobId),
-            blobData: blobDataRaw ?? new TextEncoder().encode(blobData),
+            blobId: blobIdToWireBytes(blobId),
+            blobData: resolveBlobPayloadBytes(blobId, blobData, payloadKind, binaryBytes),
           },
         } as any,
       }),
@@ -534,8 +558,6 @@ export function checkpoint(
     breakdownCategories?: Array<{ id: string, label: string, estimatedTokens: number }>
   },
 ): AgentServerMessage {
-  const encoder = new TextEncoder()
-
   const pendingToolCalls: string[] = []
   if (assistantMessage) {
     const content: Array<Record<string, unknown>> = []
@@ -605,8 +627,8 @@ export function checkpoint(
     message: {
       case: 'conversationCheckpointUpdate',
       value: create(ConversationStateStructureSchema, {
-        rootPromptMessagesJson: blobIds.map(id => encoder.encode(id)),
-        turns: (extras?.turnBlobIds ?? []).map(id => encoder.encode(id)),
+        rootPromptMessagesJson: blobIds.map(blobIdToWireBytes),
+        turns: (extras?.turnBlobIds ?? []).map(blobIdToWireBytes),
         pendingToolCalls,
         tokenDetails: {
           usedTokens,
@@ -621,7 +643,7 @@ export function checkpoint(
               }
             : {}),
         } as any,
-        summaryArchives: (extras?.summaryArchiveIds ?? []).map(id => encoder.encode(id)),
+        summaryArchives: (extras?.summaryArchiveIds ?? []).map(blobIdToWireBytes),
         // 以下字段官方 checkpoint 必须携带, 否则 Cursor 客户端不回传 conversationState
         mode: agentMode,
         previousWorkspaceUris: extras?.workspaceUris ?? [],

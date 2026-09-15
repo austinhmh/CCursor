@@ -9,6 +9,9 @@ import { buildOpenAISystemPrompt } from './prompts/openaiSystem'
 import { escapeXml } from './shared'
 import { isAutoAttachedRule, ruleWorkspaceRoot } from '../contextCatalog'
 import { buildDynamicToolCatalogEntries, buildDynamicToolsSection } from '../dynamicTools'
+import { compareTextByCodepoint } from '../deterministicOrder'
+import { PROMPT_SCHEMA_EPOCH } from '../promptCacheContinuity'
+import { capturePromptSnapshot } from '../requestContextSnapshot'
 
 const SKILL_CATALOG_BUDGET_PERCENT = 0.02
 const DEFAULT_AGENT_TOKEN_LIMIT = 200_000
@@ -85,6 +88,7 @@ export function buildAgentSkillsSection(
 ): string | null {
   const skills = allSkills
     .filter(skill => !skill.disableModelInvocation && !skill.parseError && !!skill.fullPath)
+    .sort((leftSkill, rightSkill) => compareTextByCodepoint(leftSkill.fullPath, rightSkill.fullPath))
   if (skills.length === 0)
     return null
   const budget = Math.floor((agentTokenLimit && agentTokenLimit > 0 ? agentTokenLimit : DEFAULT_AGENT_TOKEN_LIMIT)
@@ -152,7 +156,8 @@ export function buildMessages(
   parsed: ParsedRunRequest,
   promptProfile: ProviderPromptProfile = resolvePromptProfile(parsed.modelId),
 ): [LLMMessage, LLMMessage, LLMMessage] {
-  const userQueryText = buildCurrentUserTurn(parsed)
+  const contextSections = buildContextSections(parsed)
+  const userQueryText = buildCurrentUserTurn(parsed, contextSections.turnLocalContext)
 
   // 当用户附带图片时,构建 LLMContentBlock[] 而非纯文本
   let currentUserContent: string | LLMContentBlock[]
@@ -168,10 +173,50 @@ export function buildMessages(
     currentUserContent = userQueryText
   }
 
+  const promptSnapshot = capturePromptSnapshot(parsed.promptContext)
+  const currentMessageId = typeof parsed.rawUserMessage?.messageId === 'string'
+    ? parsed.rawUserMessage.messageId
+    : undefined
+
   return [
-    { role: 'system', content: buildSystemPrompt(parsed, promptProfile) },
-    { role: 'user', content: buildPreambleUserMessage(parsed) },
-    { role: 'user', content: currentUserContent },
+    {
+      role: 'system',
+      content: buildSystemPrompt(parsed, promptProfile),
+      providerOptions: {
+        cursor: {
+          messageKind: 'system',
+          formatVersion: 1,
+          promptSchemaEpoch: PROMPT_SCHEMA_EPOCH,
+          cursorDynamicToolNames: parsed.cursorDynamicTools.map(tool => tool.tool),
+          ...(parsed.supportsMcpAuth !== undefined
+            ? { promptSupportsMcpAuth: parsed.supportsMcpAuth }
+            : {}),
+        },
+      },
+    },
+    {
+      role: 'user',
+      content: contextSections.stablePreamble,
+      providerOptions: { cursor: { messageKind: 'configuration', formatVersion: 1, promptSchemaEpoch: PROMPT_SCHEMA_EPOCH } },
+    },
+    {
+      role: 'user',
+      content: currentUserContent,
+      providerOptions: {
+        cursor: {
+          messageKind: 'turn',
+          formatVersion: 1,
+          ...(currentMessageId ? { id: currentMessageId } : {}),
+          ...(parsed.cursorDynamicTools.length > 0
+            ? { cursorDynamicToolNames: parsed.cursorDynamicTools.map(tool => tool.tool) }
+            : {}),
+          ...(parsed.supportsMcpAuth !== undefined
+            ? { promptSupportsMcpAuth: parsed.supportsMcpAuth }
+            : {}),
+          ...(promptSnapshot ? { promptSnapshot } : {}),
+        },
+      },
+    },
   ]
 }
 
@@ -229,8 +274,14 @@ function buildSystemPrompt(parsed: ParsedRunRequest, promptProfile: ProviderProm
  *   gitPrDiffSelections / selectedPullRequests): 见 types.ts 里的说明,
  *   改由 LLM 主动用 Shell tool 跑 git 命令获取。
  */
-function buildPreambleUserMessage(parsed: ParsedRunRequest): string {
-  const parts: string[] = []
+interface BuiltContextSections {
+  stablePreamble: string
+  turnLocalContext: string
+}
+
+function buildContextSections(parsed: ParsedRunRequest): BuiltContextSections {
+  const stableParts: string[] = []
+  const turnLocalParts: string[] = []
 
   // ── <user_info> ──
   const infoLines: string[] = []
@@ -241,18 +292,14 @@ function buildPreambleUserMessage(parsed: ParsedRunRequest): string {
   if (parsed.env.workspacePaths?.length)
     infoLines.push(`Workspace Path: ${parsed.env.workspacePaths[0]}`)
   infoLines.push(`Is directory a git repo: ${parsed.isGitRepo ? 'Yes' : 'No'}`)
-  const now = new Date()
-  const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
-  const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-  infoLines.push(`Today's date: ${dayNames[now.getDay()]} ${monthNames[now.getMonth()]} ${now.getDate()}, ${now.getFullYear()}`)
   if (parsed.env.terminalsFolder)
     infoLines.push(`Terminals folder: ${parsed.env.terminalsFolder}`)
 
-  parts.push(`<user_info>\n${infoLines.join('\n\n')}\n</user_info>`)
+  stableParts.push(`<user_info>\n${infoLines.join('\n\n')}\n</user_info>`)
 
   // ── <agent_transcripts> ──
   if (parsed.env.agentTranscriptsFolder) {
-    parts.push(`<agent_transcripts>
+    stableParts.push(`<agent_transcripts>
 Agent transcripts (past chats) live in ${parsed.env.agentTranscriptsFolder}. They have names like <uuid>.jsonl, cite them to the user as [<title for chat <=6 words>](<uuid excluding .jsonl>). NEVER cite subagent transcripts/IDs; you can only cite parent uuids. Don't discuss the folder structure.
 </agent_transcripts>`)
   }
@@ -294,11 +341,11 @@ The rules section has a number of possible rules/memories/context that you shoul
     }
 
     rulesSection += `</rules>`
-    parts.push(rulesSection)
+    stableParts.push(rulesSection)
   }
 
   if (parsed.cloudRule?.trim()) {
-    parts.push(`<cloud_instructions description="Instructions pulled from AGENTS.md">
+    stableParts.push(`<cloud_instructions description="Instructions pulled from AGENTS.md">
 AGENTS.md contents:
 
 ${parsed.cloudRule.trim()}
@@ -308,7 +355,7 @@ ${parsed.cloudRule.trim()}
   // ── <agent_skills> — 官方 2% catalog budget，正文由 Read 按需获取 ──
   const skillsSection = buildAgentSkillsSection(parsed.agentSkills, parsed.contextTokenLimit)
   if (skillsSection)
-    parts.push(skillsSection)
+    stableParts.push(skillsSection)
 
   // ── 手动 @ Skill：完整 SKILL.md 正文直接内联，不要求再次 Read ──
   if (parsed.selectedSkills.length > 0) {
@@ -318,7 +365,7 @@ ${parsed.cloudRule.trim()}
 Path: ${skill.fullPath}
 SKILL.md content:
 ${skill.content.trim().slice(0, MAX_MANUALLY_ATTACHED_SKILL_CHARS)}`).join('\n\n---\n\n')
-      parts.push(`<manually_attached_skills>
+      turnLocalParts.push(`<manually_attached_skills>
 The user has manually attached the following skills to their message.
 These skills contain specific instructions or workflows that the user wants you to follow for this request.
 Only read the files if needed, the full skill content is inlined here.
@@ -331,7 +378,7 @@ ${body}
   if (parsed.selectedCursorRules.length > 0) {
     const body = parsed.selectedCursorRules.map(rule => `Rule Name: ${rule.fullPath.split(/[\\/]/).pop()?.replace(/\.mdc$/i, '') || 'Cursor Rule'}
 Description: ${rule.content.slice(0, MAX_MANUALLY_ATTACHED_SKILL_CHARS)}`).join('\n\n')
-    parts.push(`<cursor_rules_context>
+    turnLocalParts.push(`<cursor_rules_context>
 Cursor Rules are extra documentation provided by the user to help the AI understand the codebase.
 Use them if they seem useful to the users most recent query, but do not use them if they seem unrelated.
 
@@ -346,7 +393,7 @@ ${body}
       docsSection += `<attached_doc docId="${escapeXml(doc.docId)}" name="${escapeXml(doc.name)}" />\n`
     }
     docsSection += `</attached_docs>`
-    parts.push(docsSection)
+    turnLocalParts.push(docsSection)
   }
 
   // ── <cursor_commands> ── (用户触发的 /command 定义)
@@ -356,28 +403,40 @@ ${body}
       cmdSection += `<cursor_command name="${escapeXml(cmd.name)}">${escapeXml(cmd.content)}</cursor_command>\n`
     }
     cmdSection += `</cursor_commands>`
-    parts.push(cmdSection)
+    turnLocalParts.push(cmdSection)
   }
 
   // ── <mcp_instructions> ── (每个 MCP server 的 use instructions)
   // 合并 requestContext.mcp_instructions 与 mcp_file_system_options.mcpDescriptors.serverUseInstructions,
   // 按 serverName 去重,前者优先。
-  const mcpInstrMap = new Map<string, string>()
+  const mcpInstrMap = new Map<string, { instructions: string, serverIdentifier: string }>()
   for (const ins of parsed.mcpInstructions) {
     if (ins.serverName && ins.instructions)
-      mcpInstrMap.set(ins.serverName, ins.instructions)
+      mcpInstrMap.set(ins.serverName, {
+        instructions: ins.instructions,
+        serverIdentifier: ins.serverIdentifier,
+      })
   }
   for (const srv of parsed.mcpServers) {
     if (srv.serverName && srv.serverUseInstructions && !mcpInstrMap.has(srv.serverName))
-      mcpInstrMap.set(srv.serverName, srv.serverUseInstructions)
+      mcpInstrMap.set(srv.serverName, {
+        instructions: srv.serverUseInstructions,
+        serverIdentifier: srv.serverIdentifier,
+      })
   }
   if (mcpInstrMap.size > 0) {
     let mcpSection = `<mcp_instructions description="Usage notes provided by the MCP servers connected to this workspace. Follow them when calling the corresponding tools.">\n`
-    for (const [serverName, instructions] of mcpInstrMap) {
+    const orderedInstructions = [...mcpInstrMap.entries()]
+      .sort(([leftServerName, leftInstruction], [rightServerName, rightInstruction]) =>
+        compareTextByCodepoint(
+          `${leftInstruction.serverIdentifier}\u0000${leftServerName}`,
+          `${rightInstruction.serverIdentifier}\u0000${rightServerName}`,
+        ))
+    for (const [serverName, { instructions }] of orderedInstructions) {
       mcpSection += `<mcp_instruction server="${escapeXml(serverName)}">\n${escapeXml(instructions)}\n</mcp_instruction>\n`
     }
     mcpSection += `</mcp_instructions>`
-    parts.push(mcpSection)
+    stableParts.push(mcpSection)
   }
 
   // ── <extra_context> ── (inline data 条目;blob 分支等 Step 4 通过 blob store 取回)
@@ -393,7 +452,7 @@ ${body}
       extraSection += `<extra_context_pending blob_count="${extraBlobCount}" />\n`
     }
     extraSection += `</extra_context>`
-    parts.push(extraSection)
+    turnLocalParts.push(extraSection)
   }
 
   // ── <code_selections> ── (编辑器框选 + ⌘+L 产生的代码片段)
@@ -412,7 +471,7 @@ ${body}
       section += `<code_selection ${attrs.join(' ')}>${escapeXml(sel.content)}</code_selection>\n`
     }
     section += `</code_selections>`
-    parts.push(section)
+    turnLocalParts.push(section)
   }
 
   // ── <terminal_selections> ── (用户框选的终端输出片段)
@@ -429,7 +488,7 @@ ${body}
       section += `<terminal_selection${attrs.length > 0 ? ` ${attrs.join(' ')}` : ''}>${escapeXml(sel.content)}</terminal_selection>\n`
     }
     section += `</terminal_selections>`
-    parts.push(section)
+    turnLocalParts.push(section)
   }
 
   // ── <attached_files> + <past_chats> ──
@@ -456,7 +515,7 @@ ${body}
         }
       }
       section += `</attached_files>`
-      parts.push(section)
+      turnLocalParts.push(section)
     }
 
     if (pastChatEntries.length > 0) {
@@ -464,7 +523,7 @@ ${body}
       for (const [path, content] of pastChatEntries)
         section += `<past_chat path="${escapeXml(path)}">${escapeXml(content)}</past_chat>\n`
       section += `</past_chats>`
-      parts.push(section)
+      turnLocalParts.push(section)
     }
   }
 
@@ -479,7 +538,7 @@ ${body}
       section += `<attached_folder${path ? ` path="${escapeXml(path)}"` : ''}>${escapeXml(treeJson)}</attached_folder>\n`
     }
     section += `</attached_folders>`
-    parts.push(section)
+    turnLocalParts.push(section)
   }
 
   // ── <external_links> ── (用户 @ 的 URL/PDF;pdfContent 已是解析后的文本)
@@ -496,7 +555,7 @@ ${body}
       section += `<external_link ${attrs.join(' ')}>${inner}</external_link>\n`
     }
     section += `</external_links>`
-    parts.push(section)
+    turnLocalParts.push(section)
   }
 
   // ── <attached_subagents> ── (用户 @ 的 subagent;只有 name,具体能力注册表由 server 解析)
@@ -505,7 +564,7 @@ ${body}
     for (const sa of parsed.selectedSubagents)
       section += `<attached_subagent name="${escapeXml(sa.name)}" />\n`
     section += `</attached_subagents>`
-    parts.push(section)
+    turnLocalParts.push(section)
   }
 
   // ── <attached_browsers> ── (Cursor 浏览器集成中用户 @ 的页面)
@@ -518,7 +577,7 @@ ${body}
       section += `<attached_browser ${attrs.join(' ')} />\n`
     }
     section += `</attached_browsers>`
-    parts.push(section)
+    turnLocalParts.push(section)
   }
 
   // ── <recent_agents> ── (最近对话列表,用户可能想引用其中某个历史对话;
@@ -531,10 +590,22 @@ ${body}
       section += `<recent_agent ${attrs.join(' ')}>${inner}</recent_agent>\n`
     }
     section += `</recent_agents>`
-    parts.push(section)
+    turnLocalParts.push(section)
   }
 
-  return parts.join('\n\n')
+  return {
+    stablePreamble: stableParts.join('\n\n'),
+    turnLocalContext: turnLocalParts.join('\n\n'),
+  }
+}
+
+export function buildPreambleUserMessage(parsed: ParsedRunRequest): string {
+  return buildContextSections(parsed).stablePreamble
+}
+
+export function buildTurnLocalContext(parsed: ParsedRunRequest): string {
+  const contextSections = buildContextSections(parsed)
+  return buildCurrentUserTurn(parsed, contextSections.turnLocalContext)
 }
 
 /** 组装 <ide_state> XML 块;当 ideState 为空或无文件时返回 null */
@@ -582,14 +653,17 @@ function buildIdeStateSection(parsed: ParsedRunRequest): string | null {
   return section
 }
 
-function buildCurrentUserTurn(parsed: ParsedRunRequest): string {
+function buildCurrentUserTurn(parsed: ParsedRunRequest, turnLocalContext: string): string {
   const reminders = [buildModeReminder(parsed)]
   if (parsed.dynamicToolTransitionReminder) {
     reminders.push(`<system_reminder>
 Dynamic tools have been enabled for this conversation. Some tools that appeared as direct tool calls in earlier turns must now be called through CallDynamicTool. Discover tool schemas with GetDynamicTools.
 </system_reminder>`)
   }
+  const turnTime = `<turn_time utc="${new Date().toISOString()}" />`
   const query = `<user_query>\n${parsed.userText}\n</user_query>`
   const prefix = reminders.filter(Boolean).join('\n')
-  return [prefix, buildIdeStateSection(parsed), query].filter(Boolean).join('\n')
+  return [prefix, turnTime, buildIdeStateSection(parsed), turnLocalContext, query]
+    .filter(Boolean)
+    .join('\n\n')
 }

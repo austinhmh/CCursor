@@ -90,6 +90,19 @@ it('falls back to requestContextParts.dynamicContext when inline requestContext 
   expect(parsed.mcpTools).toEqual([])
 })
 
+it('preserves supportsMcpAuth presence instead of collapsing omission to false', () => {
+  const parseCapability = (supportsMcpAuth?: boolean) => parseRunRequest(baseRunRequest({
+    userMessageAction: { userMessage: { text: 'q' } },
+    requestContextParts: {
+      dynamicContext: supportsMcpAuth === undefined ? {} : { supportsMcpAuth },
+    },
+  })).supportsMcpAuth
+
+  expect(parseCapability()).toBeUndefined()
+  expect(parseCapability(false)).toBe(false)
+  expect(parseCapability(true)).toBe(true)
+})
+
 it('prefers inline requestContext over parts when both present (dual)', () => {
   const parsed = parseRunRequest(baseRunRequest({
     userMessageAction: {
@@ -378,10 +391,10 @@ it('restores meta descriptors and routing entries from the mcps blob', () => {
 
   expect(parsed.mcpMetaTool?.descriptors[0].tools.map(t => t.toolName)).toEqual(['instance_list', 'decompile'])
   expect(parsed.mcpTools.map(t => `${t.serverIdentifier}:${t.toolName}`)).toEqual([
-    'user-ida-pro-mcp:instance_list',
     'user-ida-pro-mcp:decompile',
+    'user-ida-pro-mcp:instance_list',
   ])
-  expect(parsed.mcpTools[1].inputSchema).toEqual({
+  expect(parsed.mcpTools.find(tool => tool.toolName === 'decompile')?.inputSchema).toEqual({
     type: 'object',
     properties: { address: { type: 'string' } },
   })
@@ -389,7 +402,7 @@ it('restores meta descriptors and routing entries from the mcps blob', () => {
   const system = buildMessages(parsed)[0].content
   expect(system).toContain('<dynamic_tools>')
   expect(system).toContain('name="user-ida-pro-mcp"')
-  expect(system).toContain('tools="instance_list, decompile"')
+  expect(system).toContain('tools="decompile, instance_list"')
 })
 
 it('does not enable meta-tool mode when the mcps blob explicitly disables it', () => {

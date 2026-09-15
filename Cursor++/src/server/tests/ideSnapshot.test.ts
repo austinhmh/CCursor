@@ -32,8 +32,6 @@ function rebuild(history: LLMMessage[], options: { isResume?: boolean, resumeUse
     systemMessage: system,
     preambleUserMessage: preamble,
     currentUserMessage: current,
-    systemContent: String(system.content),
-    preambleUserContent: String(preamble.content),
     * sendSystemScaffoldBlob() {},
     * sendOrderedBlob() {},
   })
@@ -68,14 +66,18 @@ describe('iDE snapshots and resume', () => {
     expect(rebuild([], { isResume: true }).currentUserAppended).toBe(true)
   })
 
-  it('keeps one legacy snapshot across repeated scaffold refresh', () => {
+  it('keeps a legacy configuration root byte-stable across repeated turns', () => {
     const snapshot = '<ide_state><visible_files>old</visible_files></ide_state>'
     const messages: LLMMessage[] = [{ role: 'system', content: 'old-system' }, { role: 'user', content: `<user_info>old</user_info>\n\n${snapshot}\n\n<rules>old</rules>` }]
     const first = rebuild(messages)
     const second = rebuild(first.messages)
     expect(second.messages[1].content).toBe(first.messages[1].content)
-    expect(String(second.messages[1].content).match(/<ide_state>/g)).toHaveLength(1)
-    expect(second.messages[1].content).not.toContain('<rules>old</rules>')
+    expect(second.messages[1].content).toContain('<ide_state>')
+    expect(second.messages[1].content).toContain('<rules>old</rules>')
+    expect(second.rootBlobIds[0]).toBe(encodeBlob(messages[0]).blobId)
+    expect(second.rootBlobIds[1]).toBe(encodeBlob(messages[1]).blobId)
+    expect(second.messages.filter(message => String(message.content).startsWith('<historical_context'))).toHaveLength(0)
+    expect(second.prefixRelation).toBe('append-only')
   })
 
   it('uses the real IDE schema and stable UTF-8 turn references', () => {

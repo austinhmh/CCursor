@@ -12,6 +12,7 @@ import { needsProxy39Patch, isProxy39Patched, getProxy39Target } from './patch-p
 import { inspectAlwaysLocalPatch } from './patch-always-local.js';
 import { getAgentHostBackupTargets, inspectAgentHostPatch } from './patch-agent-host.js';
 import { isInjectPatched } from './patch-inject.js';
+import { evaluateRuntimeHealth, fetchRuntimeHealth } from './runtime-health.js';
 
 const ok = s => `\x1b[32m✓ ${s}\x1b[0m`;
 const fail = s => `\x1b[31m✗ ${s}\x1b[0m`;
@@ -23,7 +24,7 @@ export async function status() {
     console.log(fail('Cursor installation not found'));
     console.log('');
     console.log(formatDiagnostic(diagnostic));
-    return;
+    return false;
   }
 
   console.log(`Cursor: ${paths.appRoot}\n`);
@@ -122,4 +123,28 @@ export async function status() {
   ])];
   const backupCount = backupFiles.filter(f => hasBackup(f)).length;
   console.log(`Backups: ${backupCount}/${backupFiles.length} files backed up`);
+
+  console.log('');
+  try {
+    const health = await fetchRuntimeHealth();
+    const runtimeStatus = evaluateRuntimeHealth(health);
+    if (runtimeStatus.ready) {
+      console.log(ok(`Runtime build matches disk: ${runtimeStatus.runtimeBuildId}`));
+      console.log(`Process started: ${runtimeStatus.processStartedAt}`);
+      return true;
+    }
+
+    console.log(fail(`Runtime build is not ready (${runtimeStatus.reason})`));
+    if (runtimeStatus.runtimeBuildId)
+      console.log(`  Runtime: ${runtimeStatus.runtimeBuildId}`);
+    if (runtimeStatus.diskBuildId)
+      console.log(`  Disk:    ${runtimeStatus.diskBuildId}`);
+    console.log('  Fully quit all Cursor and Agents Window processes, then restart Cursor.');
+    return false;
+  }
+  catch (error) {
+    console.log(fail(`BYOK health check failed: ${error.message}`));
+    console.log('  Start Cursor, or fully quit and restart it if an update was just installed.');
+    return false;
+  }
 }

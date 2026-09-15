@@ -4,6 +4,7 @@
  * 各 provider (Anthropic/OpenAI/Gemini) 实现此接口，
  * Agent/Chat 协议翻译层只依赖这些类型，不直接依赖具体 SDK。
  */
+import type { PrefixRelation, RequestPurpose } from '../agent/promptCacheContinuity'
 
 /** 对话消息 */
 export interface LLMMessage {
@@ -12,6 +13,8 @@ export interface LLMMessage {
   toolCallId?: string
   toolName?: string
   isError?: boolean
+  /** Application metadata retained in local history, never sent to providers. */
+  providerOptions?: Record<string, unknown>
 }
 
 /** 内容块 (用于 assistant 消息中混合 text + tool_use) */
@@ -60,8 +63,16 @@ export interface LLMStreamRequest {
   thinkingLevel?: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
   /** 精确思考预算 — 老 Claude 4.x (legacy budget_tokens) / Gemini 精确覆盖 */
   thinkingBudgetTokens?: number
-  /** 会话 ID — OpenAI prompt_cache_key (同会话共享前缀缓存) */
-  conversationId?: string
+  /** Explicit OpenAI cache partition key prepared by ProviderRuntime. */
+  promptCacheKey?: string
+  promptCacheOptions?: {
+    mode: 'implicit'
+    ttl: '30m'
+  }
+  requestPurpose?: RequestPurpose
+  promptSchemaEpoch?: number
+  historyPrefixRelation?: PrefixRelation
+  promptSurfaceHash?: string
   /** OpenAI service_tier: "priority" 启用优先推理 */
   serviceTier?: 'priority' | 'default'
   /** Anthropic beta headers — 如 context-1m, interleaved-thinking 等 */

@@ -5,13 +5,11 @@ import { handleSummarizeAction } from './summarizeRuntime';
 import { handleConversationRun } from './conversationRuntime';
 import { clearPersistedConversationCheckpoint, getPersistedConversationCheckpoint } from '../../database/checkpoints';
 import { warmupBlobsAsync } from './blobStore';
+import { ensureAndMigrateHistoryRoots, ensureResumeTurnBlobs } from './blobTransfer';
 import { logger } from '../../logger';
 import { isAgentRunAbortedError } from './wait';
+import { mergePromptContext, readPromptSnapshot, type PromptContextDomainName } from './requestContextSnapshot';
 import {
-    applyMcpsPart,
-    applyRulesPart,
-    applySkillsPart,
-    applySubagentsPart,
     fetchMcpsPart,
     fetchRulesPart,
     fetchSkillsPart,
@@ -22,12 +20,31 @@ export async function* handleRunRequest(
     msg: Record<string, unknown>,
     session: AgentSession | null = null,
 ): AsyncIterable<AgentServerMessage> {
-    const parsed = parseRunRequest(msg);
+    let parsed = parseRunRequest(msg);
     // kvGetBlob 请求 id — 与 conversationRuntime 的 blobCounter 相互独立。
     // 用高位起始值避开后者(从 0 递增)的取值区间,防止 id 撞号。
     let nextBlobRequestId = 900_000;
 
     try {
+        const allocateBlobId = () => nextBlobRequestId++;
+        const migratedRootBlobIds = yield* ensureAndMigrateHistoryRoots(
+            parsed.historyBlobIds,
+            session,
+            allocateBlobId,
+        );
+        parsed.historyBlobIds = migratedRootBlobIds;
+
+        if (parsed.isResume) {
+            const latestTurnBlobId = parsed.historyTurnBlobIds.at(-1);
+            if (latestTurnBlobId)
+                yield* ensureResumeTurnBlobs(latestTurnBlobId, session, allocateBlobId);
+        }
+
+        const previousSnapshot = readPromptSnapshot(migratedRootBlobIds);
+        const currentContext = structuredClone(parsed.promptContext ?? {}) as Record<string, unknown>;
+        const hasCurrentPromptContext = parsed.promptContext !== undefined;
+        const authoritativeDomains = new Set<PromptContextDomainName>();
+
         const persistedCheckpoint = await getPersistedConversationCheckpoint(parsed.conversationId);
         if (persistedCheckpoint) {
             // 客户端是 source of truth。sqlite checkpoint 仅用于 auto-summarize 持久化,
@@ -66,12 +83,6 @@ export async function* handleRunRequest(
             await warmupBlobsAsync(blobsToWarmup);
         }
 
-        // Warmup 后做一次同步 resolve, 把 extraContextEntries 的 blobId → data 就地替换。
-        // 未命中的条目会保留 blobId, 后续 preamble 用 <extra_context_pending> 占位透出。
-        if (extraContextBlobIds.length > 0) {
-            resolveExtraContextBlobs(parsed);
-        }
-
         // Cursor 3.13+ ref_only: 四类稳定上下文分别位于客户端 transient blob。
         // 严格串行取回可兼容旧客户端不回 getBlobResult.id 的行为；dual 模式在
         // parseRunRequest 中不暴露这些引用，因此不会重复 fetch。
@@ -79,38 +90,90 @@ export async function* handleRunRequest(
             const rulesPart = yield* fetchRulesPart({
                 session,
                 blobId: parsed.rulesBlobId,
-                allocateBlobId: () => nextBlobRequestId++,
+                allocateBlobId,
             });
-            if (rulesPart)
-                applyRulesPart(parsed, rulesPart);
+            if (rulesPart) {
+                currentContext.rules = rulesPart.rules;
+                currentContext.nonFileRules = rulesPart.nonFileRules;
+                if (rulesPart.cloudRule !== undefined)
+                    currentContext.cloudRule = rulesPart.cloudRule;
+                else
+                    delete currentContext.cloudRule;
+                authoritativeDomains.add('rules');
+            }
         }
         if (parsed.skillsBlobId) {
             const skillsPart = yield* fetchSkillsPart({
                 session,
                 blobId: parsed.skillsBlobId,
-                allocateBlobId: () => nextBlobRequestId++,
+                allocateBlobId,
             });
-            if (skillsPart)
-                applySkillsPart(parsed, skillsPart);
+            if (skillsPart) {
+                currentContext.agentSkills = skillsPart.agentSkills;
+                if (skillsPart.skillOptions !== undefined)
+                    currentContext.skillOptions = skillsPart.skillOptions;
+                else
+                    delete currentContext.skillOptions;
+                authoritativeDomains.add('skills');
+            }
         }
         if (parsed.subagentsBlobId) {
             const subagentsPart = yield* fetchSubagentsPart({
                 session,
                 blobId: parsed.subagentsBlobId,
-                allocateBlobId: () => nextBlobRequestId++,
+                allocateBlobId,
             });
-            if (subagentsPart)
-                applySubagentsPart(parsed, subagentsPart);
+            if (subagentsPart) {
+                currentContext.customSubagents = subagentsPart.customSubagents;
+                authoritativeDomains.add('subagents');
+            }
         }
         if (parsed.mcpsBlobId) {
             const mcpsPart = yield* fetchMcpsPart({
                 session,
                 blobId: parsed.mcpsBlobId,
-                allocateBlobId: () => nextBlobRequestId++,
+                allocateBlobId,
             });
-            if (mcpsPart)
-                applyMcpsPart(parsed, mcpsPart);
+            if (mcpsPart) {
+                currentContext.tools = mcpsPart.tools;
+                currentContext.mcpInstructions = mcpsPart.mcpInstructions;
+                if (mcpsPart.mcpFileSystemOptions !== undefined)
+                    currentContext.mcpFileSystemOptions = mcpsPart.mcpFileSystemOptions;
+                else
+                    delete currentContext.mcpFileSystemOptions;
+                if (mcpsPart.mcpMetaToolOptions !== undefined)
+                    currentContext.mcpMetaToolOptions = mcpsPart.mcpMetaToolOptions;
+                else
+                    delete currentContext.mcpMetaToolOptions;
+                authoritativeDomains.add('mcp');
+                authoritativeDomains.add('mcpFileSystem');
+            }
         }
+
+        const hasResolvedCurrentContext = hasCurrentPromptContext || authoritativeDomains.size > 0;
+        const contextResolution = hasResolvedCurrentContext
+            ? mergePromptContext(currentContext, previousSnapshot?.context, { authoritativeDomains })
+            : undefined;
+        const effectiveContext = contextResolution?.context ?? previousSnapshot?.context;
+        if (contextResolution) {
+            logger.debug({
+                conversationId: parsed.conversationId,
+                incompleteDomains: contextResolution.incompleteDomains,
+                inheritedDomains: contextResolution.inheritedDomains,
+                authoritativeDomains: [...authoritativeDomains],
+            }, '[PROTOCOL] prompt context domains resolved');
+        }
+        const historyTokenDetails = parsed.historyTokenDetails;
+        if (effectiveContext) {
+            parsed = parseRunRequest(msg, effectiveContext);
+            parsed.historyTokenDetails ??= historyTokenDetails;
+        }
+        parsed.historyBlobIds = migratedRootBlobIds;
+
+        // Reparse can rebuild extra-context entries from the wire request, so resolve
+        // their already-warmed blob IDs only after context restoration is complete.
+        if (extraContextBlobIds.length > 0)
+            resolveExtraContextBlobs(parsed);
 
         if (parsed.isSummarize) {
             yield* handleSummarizeAction(parsed, session);

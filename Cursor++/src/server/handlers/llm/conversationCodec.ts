@@ -617,6 +617,33 @@ export interface ResponsesEncodedInput {
   items: ResponseInput
 }
 
+export interface ResponsesEncodingOptions {
+  addStableSegmentCacheBreakpoint?: boolean
+}
+
+function readCursorMessageKind(message: LLMMessage): string | undefined {
+  const cursorOptions = message.providerOptions?.cursor
+  if (!cursorOptions || typeof cursorOptions !== 'object' || Array.isArray(cursorOptions))
+    return undefined
+  const messageKind = (cursorOptions as Record<string, unknown>).messageKind
+  return typeof messageKind === 'string' ? messageKind : undefined
+}
+
+function findStableSegmentTurnMessageIndex(messages: LLMMessage[]): number | undefined {
+  let latestSummaryMessageIndex = -1
+  for (let messageIndex = 0; messageIndex < messages.length; messageIndex++) {
+    const message = messages[messageIndex]
+    if (message && readCursorMessageKind(message) === 'summary')
+      latestSummaryMessageIndex = messageIndex
+  }
+  for (let messageIndex = latestSummaryMessageIndex + 1; messageIndex < messages.length; messageIndex++) {
+    const message = messages[messageIndex]
+    if (message?.role === 'user' && readCursorMessageKind(message) === 'turn')
+      return messageIndex
+  }
+  return undefined
+}
+
 /**
  * LLMMessage[] → Responses API 的 instructions + input items
  *
@@ -627,11 +654,19 @@ export interface ResponsesEncodedInput {
  *   - tool messages → function_call_output items (call_id 关联)
  *   - assistant thinking blocks → ResponseReasoningItem (encrypted_content 用于无状态多轮推理上下文保留)
  */
-export function encodeResponsesInput(messages: LLMMessage[]): ResponsesEncodedInput {
+export function encodeResponsesInput(
+  messages: LLMMessage[],
+  options: ResponsesEncodingOptions = {},
+): ResponsesEncodedInput {
   let instructions: string | undefined
   const items: ResponseInput = []
+  const stableSegmentTurnMessageIndex = options.addStableSegmentCacheBreakpoint
+    ? findStableSegmentTurnMessageIndex(messages)
+    : undefined
 
-  for (const msg of messages) {
+  for (let messageIndex = 0; messageIndex < messages.length; messageIndex++) {
+    const msg = messages[messageIndex]!
+    const addStableSegmentCacheBreakpoint = messageIndex === stableSegmentTurnMessageIndex
     if (msg.role === 'system') {
       const text = typeof msg.content === 'string'
         ? msg.content
@@ -690,14 +725,26 @@ export function encodeResponsesInput(messages: LLMMessage[]): ResponsesEncodedIn
 
     // user / assistant 纯文本
     if (typeof msg.content === 'string') {
-      items.push({ role: msg.role as 'user' | 'assistant', content: msg.content })
+      items.push(addStableSegmentCacheBreakpoint
+        ? {
+            role: 'user',
+            content: [{
+              type: 'input_text',
+              text: msg.content,
+              prompt_cache_breakpoint: { mode: 'explicit' },
+            }],
+          } as unknown as ResponseInputItem
+        : { role: msg.role as 'user' | 'assistant', content: msg.content })
       continue
     }
 
     // user 含图片
     const hasImages = msg.content.some(b => b.type === 'image')
     if (hasImages) {
-      const parts: Array<{ type: 'input_text', text: string } | { type: 'input_image', image_url: string, detail: 'high' }> = []
+      const parts: Array<
+        { type: 'input_text', text: string, prompt_cache_breakpoint?: { mode: 'explicit' } }
+        | { type: 'input_image', image_url: string, detail: 'high' }
+      > = []
       for (const block of msg.content) {
         if (block.type === 'image') {
           parts.push({ type: 'input_image', image_url: `data:${block.mimeType};base64,${block.data}`, detail: 'high' })
@@ -705,6 +752,11 @@ export function encodeResponsesInput(messages: LLMMessage[]): ResponsesEncodedIn
         else if (block.type === 'text') {
           parts.push({ type: 'input_text', text: block.text })
         }
+      }
+      if (addStableSegmentCacheBreakpoint) {
+        const finalTextPart = [...parts].reverse().find(part => part.type === 'input_text')
+        if (finalTextPart?.type === 'input_text')
+          finalTextPart.prompt_cache_breakpoint = { mode: 'explicit' }
       }
       items.push({ role: 'user', content: parts as any })
       continue
@@ -715,7 +767,16 @@ export function encodeResponsesInput(messages: LLMMessage[]): ResponsesEncodedIn
       .filter((b): b is Extract<LLMContentBlock, { type: 'text' }> => b.type === 'text')
       .map(b => b.text)
       .join('')
-    items.push({ role: msg.role as 'user' | 'assistant', content: text })
+    items.push(addStableSegmentCacheBreakpoint
+      ? {
+          role: 'user',
+          content: [{
+            type: 'input_text',
+            text,
+            prompt_cache_breakpoint: { mode: 'explicit' },
+          }],
+        } as unknown as ResponseInputItem
+      : { role: msg.role as 'user' | 'assistant', content: text })
   }
 
   return { instructions, items }

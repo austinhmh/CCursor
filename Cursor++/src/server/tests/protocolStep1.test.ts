@@ -240,8 +240,8 @@ describe('parseRunRequest — Step 1 field coverage', () => {
       },
     })
     expect(parsed.mcpTools.map(t => [t.name, t.serverIdentifier])).toEqual([
-      ['mcp_files_abc-read_file', 'mcp_files_abc'],
       ['legacy_tool', 'mcp_files_abc'],
+      ['mcp_files_abc-read_file', 'mcp_files_abc'],
       ['orphan', ''],
     ])
   })

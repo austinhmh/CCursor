@@ -8,6 +8,7 @@ import { persistBlob } from '../database/blobs'
 import { getPersistedConversationCheckpoint, persistConversationCheckpoint } from '../database/checkpoints'
 import { resetAgentDatabaseForTests } from '../database/sqlite'
 import { AgentServerMessageSchema } from '../gen/agent_v1_pb'
+import { encodeBlob } from '../handlers/agent/blob'
 import { cacheBlob, getCachedBlob, resetBlobCacheForTests, warmupBlobsAsync } from '../handlers/agent/blobStore'
 import { checkpoint, kvMessage, summary, summaryCompleted, summaryStarted } from '../handlers/agent/stream'
 import { finalizeToolCall } from '../handlers/agent/toolLifecycle'
@@ -151,8 +152,10 @@ it('checkpoint can carry summary archive blob references for compaction state', 
 })
 
 it('kvMessage uses default id=0 for system-style scaffold blobs and id=1 for first ordered blob', () => {
-  const systemJson = toJsonString(AgentServerMessageSchema, kvMessage(0, 'blob-system', 'data-system'))
-  const preambleJson = toJsonString(AgentServerMessageSchema, kvMessage(1, 'blob-preamble', 'data-preamble'))
+  const systemBlob = encodeBlob({ role: 'system', content: 'system' })
+  const preambleBlob = encodeBlob({ role: 'user', content: 'preamble' })
+  const systemJson = toJsonString(AgentServerMessageSchema, kvMessage(0, systemBlob.blobId, systemBlob.blobData))
+  const preambleJson = toJsonString(AgentServerMessageSchema, kvMessage(1, preambleBlob.blobId, preambleBlob.blobData))
 
   expect(systemJson).not.toMatch(/"id":/)
   expect(systemJson).toMatch(/"setBlobArgs"/)
@@ -174,11 +177,11 @@ it('resolveModel and inferred model metadata expose context window information',
 it('routeModel exposes conversation codec aligned with prompt profile', () => {
   const openaiRoute = routeModel('gpt-5.4-medium')
   const geminiRoute = routeModel('gemini-3.1-pro-preview')
-  expect(openaiRoute.provider.name).toBe('openai-chat')
+  expect(openaiRoute.providerName).toBe('openai-chat')
   expect(openaiRoute.stateStrategy.name).toBe('openai-chat')
   expect(openaiRoute.conversationCodec.name).toBe('openai-chat')
   expect(openaiRoute.promptProfile.provider).toBe('openai-chat')
-  expect(geminiRoute.provider.name).toBe('gemini')
+  expect(geminiRoute.providerName).toBe('gemini')
   expect(geminiRoute.stateStrategy.name).toBe('gemini')
   expect(geminiRoute.conversationCodec.name).toBe('gemini-native')
   expect(geminiRoute.promptProfile.provider).toBe('gemini')
@@ -288,15 +291,17 @@ it('provider runtime reorders anthropic tool results to match assistant tool_use
 
 it('provider runtime prepares provider stream requests from runtime metadata', () => {
   const runtime = resolveProviderRuntime('claude-sonnet-4')
-  const prepared = runtime.prepareStreamRequest(
-    [{ role: 'system', content: 'sys' }, { role: 'user', content: 'hello' }],
-    [{ name: 'user-Context7-query-docs', description: 'query docs', inputSchema: { type: 'object' } }],
-    4096,
-  )
+  const prepared = runtime.prepareStreamRequest({
+    messages: [{ role: 'system', content: 'sys' }, { role: 'user', content: 'hello' }],
+    conversationId: 'provider-runtime-test',
+    extraTools: [{ name: 'user-Context7-query-docs', description: 'query docs', inputSchema: { type: 'object' } }],
+    maxTokens: 4096,
+  })
 
   expect(prepared.request.model).toBe(runtime.model)
   expect(prepared.request.thinking).toBe(runtime.thinking)
   expect(prepared.request.maxTokens).toBe(4096)
+  expect(prepared.request.promptCacheKey).toBe('provider-runtime-test')
   expect(prepared.request.messages.length).toBe(2)
   expect(prepared.request.tools?.some(tool => tool.name === 'Read')).toBe(true)
   expect(prepared.request.tools?.some(tool => tool.name === 'user-Context7-query-docs')).toBe(true)

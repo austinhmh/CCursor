@@ -78,11 +78,56 @@ export interface ParsedCustomSubagent {
   raw: Record<string, unknown>
 }
 
+export interface StablePromptEnvironment {
+  osVersion?: string
+  workspacePaths?: string[]
+  shell?: string
+  terminalsFolder?: string
+  agentSharedNotesFolder?: string
+  agentConversationNotesFolder?: string
+  timeZone?: string
+  projectFolder?: string
+  agentTranscriptsFolder?: string
+  artifactsFolder?: string
+  isWorkingDirHomeDir?: boolean
+  processWorkingDirectory?: string
+}
+
+/**
+ * Cross-turn prompt inputs that are safe to recover from a server-authored
+ * snapshot. Execution permissions and request-local attachments are excluded.
+ */
+export interface StablePromptContext {
+  env?: StablePromptEnvironment
+  rules?: Array<Record<string, unknown>>
+  nonFileRules?: Array<Record<string, unknown>>
+  disabledTeamRules?: string[]
+  cloudRule?: string
+  agentSkills?: Array<Record<string, unknown>>
+  skillOptions?: Record<string, unknown>
+  customSubagents?: Array<Record<string, unknown>>
+  tools?: Array<Record<string, unknown>>
+  mcpInstructions?: Array<Record<string, unknown>>
+  mcpFileSystemOptions?: Record<string, unknown>
+  mcpMetaToolOptions?: Record<string, unknown>
+  gitRepos?: Array<Record<string, unknown>>
+  rulesInfoComplete?: boolean
+  envInfoComplete?: boolean
+  mcpInfoComplete?: boolean
+  agentSkillsInfoComplete?: boolean
+  customSubagentsInfoComplete?: boolean
+  mcpFileSystemInfoComplete?: boolean
+  gitRepoInfoComplete?: boolean
+  gitStatusInfoComplete?: boolean
+}
+
 /** 从 runRequest 中提取的关键信息 */
 export interface ParsedRunRequest {
   userText: string
   modelId: string
   conversationId: string
+  /** Stable configuration fields used only for cross-turn partial-context merging. */
+  promptContext?: StablePromptContext
   /** 客户端本轮 RequestContext 传输形态，用于能力驱动的兼容切换。 */
   requestContextTransport: 'legacy' | 'dual' | 'ref_only'
   /** 由 3.17+ RunRequest capability fields 推导；旧客户端缺省为 false。 */

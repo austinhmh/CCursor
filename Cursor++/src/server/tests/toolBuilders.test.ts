@@ -1,6 +1,6 @@
 import type { ToolResultEnvelope } from '../handlers/agent/toolBuilders'
 import { toBinary, toJsonString } from '@bufbuild/protobuf'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { AgentServerMessageSchema } from '../gen/agent_v1_pb'
 import { execMessage, partialToolCall, toolCallCompleted, toolCallStarted } from '../handlers/agent/stream'
 import {
@@ -10,6 +10,14 @@ import {
   normalizeToolResult,
 } from '../handlers/agent/toolBuilders'
 import { buildExecArgs, resolveToolCall } from '../handlers/agent/tools'
+
+vi.mock('../config/subagentModelStore', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../config/subagentModelStore')>()
+  return {
+    ...original,
+    getSubagentConfig: () => ({ schemaVersion: 1 }),
+  }
+})
 
 it('normalizeToolResult wraps grep workspaceResults map values as GrepUnionResult oneof', () => {
   const normalized = normalizeToolResult('grepToolCall', {
