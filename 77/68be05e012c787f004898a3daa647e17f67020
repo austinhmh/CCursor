@@ -1,0 +1,158 @@
+Cursor++/CHANGELOG.md
+  h_c1597aba944e30 7-15
+Cursor++/esbuild.js
+  h_c1597aba944e30 2-3,8-11,44-60,103,148
+Cursor++/package.json
+  h_c1597aba944e30 5
+Cursor++/src/server/buildIdentity.ts
+  h_c1597aba944e30 1-134
+Cursor++/src/server/handlers/agent/agentOrchestrator.ts
+  h_c1597aba944e30 8,11,23,29-47,93,95-103,109,111-118,124,126-129,135,137-169,171-176
+Cursor++/src/server/handlers/agent/agentProviderRequest.ts
+  h_c1597aba944e30 1-339
+Cursor++/src/server/handlers/agent/blob.ts
+  h_c1597aba944e30 8-9,14,16-72,75,78,84
+Cursor++/src/server/handlers/agent/blobTransfer.ts
+  h_c1597aba944e30 1-161
+Cursor++/src/server/handlers/agent/compactionRuntime.ts
+  h_c1597aba944e30 1-299
+Cursor++/src/server/handlers/agent/compactionStrategy.ts
+  h_c1597aba944e30 4,11,13-14,121,125,129,141-155,158-162,169-171,173-204,208-240,244,250,253,258
+Cursor++/src/server/handlers/agent/contextCatalog.ts
+  h_c1597aba944e30 8,593,597
+Cursor++/src/server/handlers/agent/conversationRuntime.ts
+  h_c1597aba944e30 14-15,17,22,28-30,43-71,458-460,549,554,556-561,565,570,575-577,580-591,593-594,616-640,642-643,646-647,649-651,654-677,680-696,713-714,760,764,770,822,840,846-851,863,870,886-907,922-943,972,1091-1098,1241-1243,1249,1277-1278,1283,1288,1290-1291,1305-1306
+Cursor++/src/server/handlers/agent/deterministicOrder.ts
+  h_c1597aba944e30 1-21
+Cursor++/src/server/handlers/agent/dynamicTools.ts
+  h_c1597aba944e30 25,72,99,132,142,338,357,407-409,417,421-423,518-523,583-615
+Cursor++/src/server/handlers/agent/historyManager.ts
+  h_c1597aba944e30 1,9-10,18-38,43-53,85,120-121,150-166,189-204,208-214,237-500,508,510-515,518-522,524-528,531,534,536-539,541-544,546-549,551,554-564,570-573,576-589,592-596,598
+Cursor++/src/server/handlers/agent/promptCacheContinuity.ts
+  h_c1597aba944e30 1-71
+Cursor++/src/server/handlers/agent/protocol/messageBuilder.ts
+  h_c1597aba944e30 12-14,91,159-160,176-180,182-219,277-284,298,302,344,348,358,368,381,396,406,412,415-418,422-425,429-435,439,455,474,491,518,526,541,558,567,580,593-598,600-604,606-608,656,663,666-668
+Cursor++/src/server/handlers/agent/protocol/parseRunRequest.ts
+  h_c1597aba944e30 1,4-6,8,94-114,116-119,216,218-220,715,724,782,847-849,853,874-875,899,904,914,920,926
+Cursor++/src/server/handlers/agent/protocol/prompts/anthropicSystem.ts
+  h_c1597aba944e30 34,119,121,285,287
+Cursor++/src/server/handlers/agent/protocol/prompts/composerFallback.ts
+  h_c1597aba944e30 12-15
+Cursor++/src/server/handlers/agent/protocol/prompts/openaiSystem.ts
+  h_c1597aba944e30 35,80,82,85,87
+Cursor++/src/server/handlers/agent/protocol/types.ts
+  h_c1597aba944e30 81-123,129-130
+Cursor++/src/server/handlers/agent/requestContextParts.ts
+  h_c1597aba944e30 55,351-352
+Cursor++/src/server/handlers/agent/requestContextSnapshot.ts
+  h_c1597aba944e30 1-334
+Cursor++/src/server/handlers/agent/stream.ts
+  h_c1597aba944e30 67,472-473,475-503,512-513,630-631,646
+Cursor++/src/server/handlers/agent/subagentCatalog.ts
+  h_c1597aba944e30 3,34
+Cursor++/src/server/handlers/agent/summarizeRuntime.ts
+  h_c1597aba944e30 5,8-9,13-14,23,71,102,132-137,139-144,146-151,153-155,157-160,162-187
+Cursor++/src/server/handlers/agent/summaryPrompt.ts
+  h_c1597aba944e30 1-43,45-99
+Cursor++/src/server/handlers/agent/turnTracker.ts
+  h_c1597aba944e30 18,37,118,123-124,198-199
+Cursor++/src/server/handlers/errors.ts
+  h_c1597aba944e30 189-194
+Cursor++/src/server/handlers/llm/anthropic.ts
+  h_c1597aba944e30 101
+Cursor++/src/server/handlers/llm/conversationCodec.ts
+  h_c1597aba944e30 620-646,657-660,663-665,667-669,728-737,744-747,756-760,770-779
+Cursor++/src/server/handlers/llm/openai-chat.ts
+  h_c1597aba944e30 16,47,50,54,63,67-78,93-97,144-150
+Cursor++/src/server/handlers/llm/openai-responses.ts
+  h_c1597aba944e30 25-51,73,83-85,95-96,110,119-143,205-219,228-229,243-255
+Cursor++/src/server/handlers/llm/promptCacheDiagnostics.ts
+  h_c1597aba944e30 1-205
+Cursor++/src/server/handlers/llm/providerRuntime.ts
+  h_c1597aba944e30 1,25-30,42-62,82,91-97,163-181,188,205,215-231,246-249,289,304-322,329,334-339,345-374
+Cursor++/src/server/handlers/llm/storedTranscript.ts
+  h_c1597aba944e30 16,24-60,78,103,154,170,195,246,251,259,277,302,307,315,333,358
+Cursor++/src/server/handlers/llm/transformMessages.ts
+  h_c1597aba944e30 250-275,278,331-340,344
+Cursor++/src/server/handlers/llm/types.ts
+  h_c1597aba944e30 7,16-17,66-75
+Cursor++/src/server/index.ts
+  h_c1597aba944e30 11,298-302
+Cursor++/src/server/services/core/AgentService.ts
+  h_c1597aba944e30 29,113,255,260-261,274
+Cursor++/src/server/tests/agentOrchestrator.integration.test.ts
+  h_c1597aba944e30 1,134,155,164-169,173,192,203-207,209-217
+Cursor++/src/server/tests/autoSummarize.test.ts
+  h_c1597aba944e30 6,9-10,207-282
+Cursor++/src/server/tests/bidiKvTransport.test.ts
+  h_c1597aba944e30 1-33
+Cursor++/src/server/tests/blobWireContract.test.ts
+  h_c1597aba944e30 1-130
+Cursor++/src/server/tests/buildIdentity.test.ts
+  h_c1597aba944e30 1-111
+Cursor++/src/server/tests/compactionRepair.integration.test.ts
+  h_c1597aba944e30 50,55,57-60
+Cursor++/src/server/tests/compactionRuntime.test.ts
+  h_c1597aba944e30 1-292
+Cursor++/src/server/tests/conversationCodec.test.ts
+  h_c1597aba944e30 7,11,54-123
+Cursor++/src/server/tests/conversationContracts.test.ts
+  h_c1597aba944e30 13,57
+Cursor++/src/server/tests/historyContinuity.test.ts
+  h_c1597aba944e30 1-288
+Cursor++/src/server/tests/ideSnapshot.test.ts
+  h_c1597aba944e30 69,75-80
+Cursor++/src/server/tests/liveAgentPromptCache.e2e.test.ts
+  h_c1597aba944e30 1-699
+Cursor++/src/server/tests/livePromptCache.e2e.test.ts
+  h_c1597aba944e30 1-80
+Cursor++/src/server/tests/localConversationHistory.e2e.test.ts
+  h_c1597aba944e30 1-570
+Cursor++/src/server/tests/promptCacheDiagnostics.test.ts
+  h_c1597aba944e30 1-190
+Cursor++/src/server/tests/promptSurfaceContinuity.test.ts
+  h_c1597aba944e30 1-368
+Cursor++/src/server/tests/protocolStep1.test.ts
+  h_c1597aba944e30 244
+Cursor++/src/server/tests/protocolStep2Preamble.test.ts
+  h_c1597aba944e30 124,139-141,143-145,147-149,153,160-163,187,190-191,193
+Cursor++/src/server/tests/protocolStep4Blobs.test.ts
+  h_c1597aba944e30 83-84,96-100,102-104,110-111
+Cursor++/src/server/tests/providerRuntime.test.ts
+  h_c1597aba944e30 11,155-158,180,184,294-299,304
+Cursor++/src/server/tests/requestContextParts.test.ts
+  h_c1597aba944e30 93-105,395,397,405
+Cursor++/src/server/tests/requestContextResolution.test.ts
+  h_c1597aba944e30 1-237
+Cursor++/src/server/tests/requestContextTransport.e2e.test.ts
+  h_c1597aba944e30 1-996
+Cursor++/src/server/tests/subagentSettings.test.ts
+  h_c1597aba944e30 143-154,159-160
+Cursor++/src/server/tests/toolBuilders.test.ts
+  h_c1597aba944e30 3,14-21
+Cursor++/src/server/tests/toolLifecycle.test.ts
+  h_c1597aba944e30 55-117
+Cursor++/src/server/tests/transformMessages.test.ts
+  h_c1597aba944e30 207-248
+installer/package.json
+  h_c1597aba944e30 3
+installer/src/cli.js
+  h_c1597aba944e30 26-31,37
+installer/src/runtime-health.js
+  h_c1597aba944e30 1-59
+installer/src/status.js
+  h_c1597aba944e30 15,27,126-149
+installer/src/status.test.js
+  h_c1597aba944e30 1-63
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "7768be05e012c787f004898a3daa647e17f67020",
+  "prompts": {},
+  "humans": {
+    "h_c1597aba944e30": {
+      "author": "mi <mi@miMacBook-Pro.local>"
+    }
+  }
+}
