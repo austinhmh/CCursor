@@ -248,6 +248,8 @@ export interface ProviderEntry {
    * 示例: { "anthropic-beta": "interleaved-thinking-2025-05-14,prompt-caching-scope-2026-01-05" }
    */
   headers?: Record<string, string>
+  /** Anthropic prompt cache 断点 TTL；缺省为 API 默认 5m。仅 anthropic provider 生效。 */
+  promptCacheTtl?: '5m' | '1h'
 }
 
 export interface ProvidersConfig {

@@ -1,5 +1,7 @@
 import type { AgentServerMessage } from '../gen/agent_v1_pb'
+import { toJsonString } from '@bufbuild/protobuf'
 import { describe, expect, it, vi } from 'vitest'
+import { AgentServerMessageSchema } from '../gen/agent_v1_pb'
 import { contextualizeDynamicMetaTools, partitionCursorBuiltinTools } from '../handlers/agent/dynamicTools'
 import { buildMessages } from '../handlers/agent/protocol/messageBuilder'
 import { emptyParsed } from '../handlers/agent/protocol/shared'
@@ -11,7 +13,7 @@ import { AgentRunAbortedError } from '../handlers/agent/wait'
 import { resolveProviderRuntime } from '../handlers/llm/providerRuntime'
 
 vi.mock('../config/subagentModelStore', () => ({
-  getSubagentConfig: () => ({ schemaVersion: 1, overrides: { shell: { modelId: 'deleted' } } }),
+  getSubagentConfig: () => ({ schemaVersion: 1, overrides: { deepResearch: { modelId: 'deleted' } } }),
   validateSubagentSelection: () => { throw new Error('Unknown subagent model: deleted') },
 }))
 
@@ -83,7 +85,7 @@ describe('mode cache and runtime permissions', () => {
       cursorDynamicTools: [{ tool: 'SwitchMode', description: '', inputSchema: {} }],
       toolCalls: [
         { name: 'Task', callId: 'valid-task', input: { subagent_type: 'explore', prompt: 'Inspect' } },
-        { name: 'Task', callId: 'invalid-task', input: { subagent_type: 'shell', prompt: 'Inspect' } },
+        { name: 'Task', callId: 'invalid-task', input: { subagent_type: 'deepResearch', prompt: 'Inspect' } },
         { name: 'CallDynamicTool', callId: 'switch', input: { namespace: 'cursor', toolName: 'SwitchMode', arguments: { target_mode_id: 'plan' } } },
         { name: 'CreatePlan', callId: 'plan', input: { name: 'Plan', plan: '# Plan' } },
       ],
@@ -134,6 +136,24 @@ describe('mode cache and runtime permissions', () => {
     expect(onModeChanged).not.toHaveBeenCalled()
     expect(kinds).not.toContain('execServerMessage')
     expect(parameters.roundContext.pendingToolResults.at(-1)?.content).toContain('not_executed')
+  })
+
+  it('returns both source and target mode ids after a successful switch', async () => {
+    const parameters = createRuntimeParameters()
+    const responses: string[] = []
+    for await (const frame of runToolCall({
+      ...parameters,
+      toolCall: { name: 'SwitchMode', callId: 'switch-with-source', input: { target_mode_id: 'plan' } },
+      onModeChanged: () => {},
+    })) {
+      if (frame.message.case === 'interactionQuery')
+        pushSessionMessage(parameters.session, { interactionResponse: { id: frame.message.value.id, switchModeRequestResponse: { approved: {} } } })
+      if (frameKind(frame) === 'toolCallCompleted')
+        responses.push(toJsonString(AgentServerMessageSchema, frame))
+    }
+    expect(responses).toHaveLength(1)
+    expect(responses[0]).toContain('"fromModeId":"agent"')
+    expect(responses[0]).toContain('"toModeId":"plan"')
   })
 
   it('applies the new mode to CreatePlan in the same batch after leaving Plan', async () => {

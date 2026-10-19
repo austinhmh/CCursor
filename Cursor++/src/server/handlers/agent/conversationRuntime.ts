@@ -28,6 +28,7 @@ import { createRepairDiagnostics, hasRepairMutations, repairConversationHistory 
 import type { PreparedProviderRequest } from '../llm/providerRuntime'
 import { executeTextCompaction, type TextCompactionResult } from './compactionRuntime'
 import { calculateLargePromptCacheWarmupDelayMs, PROMPT_SCHEMA_EPOCH, type RequestPurpose } from './promptCacheContinuity'
+import { recordPlanModeChange } from './planModelContinuity'
 
 const LEADING_DASH_RE = /^-\s*/
 
@@ -1174,6 +1175,7 @@ export async function* handleConversationRun(
           currentModelId: parsed.modelId,
           mode: parsed.mode,
           onModeChanged: (mode) => {
+            recordPlanModeChange(parsed, mode)
             parsed.mode = mode
             modeReminders.push(`<system_reminder>Mode changed to ${mode.replace('AGENT_MODE_', '')}. This replaces previous mode restrictions.</system_reminder>\n${buildModeReminder(parsed)}`)
           },

@@ -125,6 +125,11 @@ export interface StablePromptContext {
 export interface ParsedRunRequest {
   userText: string
   modelId: string
+  requestedModelSnapshot?: {
+    modelId: string
+    maxMode: boolean
+    parameters: Array<{ id: string, value: string }>
+  }
   conversationId: string
   /** Stable configuration fields used only for cross-turn partial-context merging. */
   promptContext?: StablePromptContext

@@ -807,15 +807,18 @@ export function encodeResponsesTools(
 // cache_control 断点标记 "缓存到此处" 的边界，断点之前的内容被缓存。
 // 每个请求最多 4 个显式断点; 最小可缓存块大小 1024~4096 tokens (按模型)。
 
-const CACHE_CONTROL_EPHEMERAL = { type: 'ephemeral' as const }
-
 export function applyAnthropicCacheBreakpoints(
   system: Anthropic.MessageCreateParamsStreaming['system'] | undefined,
   messages: Anthropic.MessageParam[],
+  cacheTtl?: '5m' | '1h',
 ): {
   system: Anthropic.MessageCreateParamsStreaming['system'] | undefined
   messages: Anthropic.MessageParam[]
 } {
+  // 所有断点使用同一 TTL：Anthropic 要求 1h 断点不能出现在 5m 断点之后
+  const CACHE_CONTROL_EPHEMERAL = cacheTtl === '1h'
+    ? { type: 'ephemeral' as const, ttl: '1h' as const }
+    : { type: 'ephemeral' as const }
   // system: 所有 block 标记 (system prompt 几乎不变，缓存命中率最高)
   let cachedSystem = system
   if (typeof system === 'string' && system) {

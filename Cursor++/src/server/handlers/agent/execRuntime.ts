@@ -1,5 +1,7 @@
 import type { AgentServerMessage } from '../../gen/agent_v1_pb';
+import { ErrorDetails_Error } from '../../gen/aiserver_v1_shared_pb';
 import { logger } from '../../logger';
+import { makeByokConnectError } from '../errors';
 import type { ProviderRoundContext } from '../llm/providerRuntime';
 import type { LLMContentBlock, LLMMessage } from '../llm/types';
 import {
@@ -61,7 +63,7 @@ export async function* finalizeExecTool(params: {
     if (params.cursorToolType === 'shellToolCall') {
         let stdout = '';
         let stderr = '';
-        let exitCode = 0;
+        let exitCode: number | undefined;
         let cwd = '';
         let localExecTime = 0;
         let rejected: { reason?: string } | undefined;
@@ -156,6 +158,17 @@ export async function* finalizeExecTool(params: {
             yield* processShellMessage(shellMsg);
         }
 
+        if (exitCode === undefined && !rejected && !permissionDenied && !backgrounded) {
+            // Closing the stream neither proves success nor makes rerunning safe.
+            throw makeByokConnectError({
+                errorCode: ErrorDetails_Error.CUSTOM,
+                title: 'Shell execution outcome unknown',
+                detail: 'The Shell stream closed without an exit status or another terminal result. The command may already have executed. Check its output and effects before running it again.',
+                isRetryable: false,
+                additionalInfo: { toolName: params.toolName, callId: params.callId, execMessageId: String(params.execMessageId) },
+            });
+        }
+
         const finalized = finalizeToolCall({
             roundContext: params.roundContext,
             messages: params.messages,
@@ -166,7 +179,7 @@ export async function* finalizeExecTool(params: {
             rawToolResult: buildShellToolResult(params.input, {
                 stdout,
                 stderr,
-                exitCode,
+                exitCode: exitCode ?? 0,
                 cwd,
                 localExecutionTimeMs: localExecTime,
                 rejected,

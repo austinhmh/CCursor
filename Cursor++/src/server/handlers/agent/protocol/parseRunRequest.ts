@@ -25,6 +25,41 @@ type ParsedBackgroundTaskCompletion = {
   threadId?: string
 }
 
+type RequestedModelSnapshot = NonNullable<ParsedRunRequest['requestedModelSnapshot']>
+
+function parseRequestedModelParameters(parameters: RequestedModelSnapshot['parameters']): Pick<
+  ParsedRunRequest,
+  'clientThinking' | 'clientThinkingLevel' | 'clientThinkingBudget' | 'clientFast' | 'contextTokenLimit'
+> {
+  const parameterMap = new Map(parameters.map(parameter => [parameter.id, parameter.value]))
+  let clientThinking = parameterMap.has('thinking') ? parameterMap.get('thinking') === 'true' : undefined
+  let clientThinkingLevel: string | undefined = parameterMap.get('level') || parameterMap.get('effort') || undefined
+  const reasoning = parameterMap.get('reasoning')
+  if (reasoning !== undefined) {
+    clientThinking = reasoning !== 'none'
+    clientThinkingLevel = reasoning !== 'none' ? reasoning : undefined
+  }
+  if (clientThinking === undefined && (parameterMap.has('effort') || parameterMap.has('budget')))
+    clientThinking = true
+
+  const budget = parameterMap.get('budget') ? Number(parameterMap.get('budget')) : undefined
+  const context = parameterMap.get('context') ? Number(parameterMap.get('context')) : undefined
+  return {
+    clientThinking,
+    clientThinkingLevel,
+    clientThinkingBudget: budget && Number.isFinite(budget) ? budget : undefined,
+    clientFast: parameterMap.has('fast') ? parameterMap.get('fast') === 'true' : undefined,
+    contextTokenLimit: context && Number.isFinite(context) && context > 0 ? Math.floor(context) : undefined,
+  }
+}
+
+/** Restore the same normalized fields used by the original request parser. */
+export function applyRequestedModelSnapshot(parsed: ParsedRunRequest, snapshot: RequestedModelSnapshot): void {
+  parsed.modelId = snapshot.modelId
+  parsed.requestedModelSnapshot = structuredClone(snapshot)
+  Object.assign(parsed, parseRequestedModelParameters(snapshot.parameters))
+}
+
 function normalizeBackgroundTaskKind(value: unknown): string {
   if (typeof value === 'number') {
     if (value === 1) return 'shell'
@@ -746,29 +781,16 @@ export function parseRunRequest(
 
   // 解析 RequestedModel.parameters[] — 客户端 Edit 面板选中的参数值
   const requestedParams = (requestedModel?.parameters as Array<{ id: string, value: string }>) ?? []
-  const paramMap = new Map(requestedParams.map(p => [p.id, p.value]))
-
-  // reasoning (OpenAI 复合: none=off, 其他=thinking+level) / effort (Anthropic: →level 别名)
-  let clientThinking = paramMap.has('thinking') ? paramMap.get('thinking') === 'true' : undefined
-  let clientThinkingLevel: string | undefined = paramMap.get('level') || paramMap.get('effort') || undefined
-  const clientReasoning = paramMap.get('reasoning')
-  if (clientReasoning !== undefined) {
-    clientThinking = clientReasoning !== 'none'
-    clientThinkingLevel = clientReasoning !== 'none' ? clientReasoning : undefined
-  }
-  const clientThinkingBudgetRaw = paramMap.get('budget')
-  const clientThinkingBudget = clientThinkingBudgetRaw ? Number(clientThinkingBudgetRaw) : undefined
-  // effort/budget 轴存在但无 thinking 轴时隐含 thinking 开启 (QS 只开 Effort Levels 的场景),
-  // 对齐 buildVariantSuffix 的显示语义——picker 显示 :icon-brain: 档位就必须真的思考。
-  // legacy 'level' 参数不触发隐含: legacy 路径 thinking=true 时总会显式回传 thinking 参数
-  if (clientThinking === undefined && (paramMap.has('effort') || paramMap.has('budget')))
-    clientThinking = true
-  const clientContextTokenLimitRaw = paramMap.get('context')
-  const clientContextTokenLimit = clientContextTokenLimitRaw ? Number(clientContextTokenLimitRaw) : undefined
-  const clientFast = paramMap.has('fast') ? paramMap.get('fast') === 'true' : undefined
-
+  const modelId = (requestedModel?.modelId as string) || (modelDetails?.modelId as string) || ''
+  const requestedModelSnapshot = modelId
+    ? {
+        modelId,
+        maxMode: requestedModel?.maxMode === true,
+        parameters: requestedParams.map(({ id, value }) => ({ id, value })),
+      }
+    : undefined
   if (requestedParams.length > 0) {
-    logger.debug({ parameters: Object.fromEntries(paramMap) }, '[AGENT] client parameters')
+    logger.debug({ parameters: Object.fromEntries(requestedParams.map(parameter => [parameter.id, parameter.value])) }, '[AGENT] client parameters')
   }
 
   return {
@@ -777,7 +799,8 @@ export function parseRunRequest(
       : isBackgroundTaskCompletion
         ? backgroundTaskCompletionText
         : baseUserText,
-    modelId: (requestedModel?.modelId as string) || (modelDetails?.modelId as string) || '',
+    modelId,
+    requestedModelSnapshot,
     conversationId: (runRequest.conversationId as string) ?? '',
     promptContext: requestContext ? pickPromptContext(requestContext) : undefined,
     requestContextTransport: requestContextParts
@@ -791,18 +814,12 @@ export function parseRunRequest(
     cursorDynamicTools: [],
     dynamicToolCount: 0,
     dynamicToolTransitionReminder: false,
-    contextTokenLimit: clientContextTokenLimit && Number.isFinite(clientContextTokenLimit) && clientContextTokenLimit > 0
-      ? Math.floor(clientContextTokenLimit)
-      : undefined,
+    ...parseRequestedModelParameters(requestedParams),
     mode: (userMessage?.mode as string) ?? (isResume ? csMode : undefined) ?? 'AGENT_MODE_AGENT',
     isSummarize,
     isSubagent,
     isBackgroundTaskCompletion,
     backgroundTaskCompletions,
-    clientThinking,
-    clientThinkingLevel,
-    clientThinkingBudget: clientThinkingBudget && Number.isFinite(clientThinkingBudget) ? clientThinkingBudget : undefined,
-    clientFast,
     userRules,
     alwaysRules,
     projectRules,

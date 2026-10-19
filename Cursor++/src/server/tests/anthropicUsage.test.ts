@@ -1,0 +1,131 @@
+import type { LLMStreamEvent } from '../handlers/llm/types'
+import { expect, it, vi } from 'vitest'
+import { checkpoint } from '../handlers/agent/stream'
+import { estimateContextTokens } from '../handlers/agent/usage'
+import { AnthropicProvider } from '../handlers/llm/anthropic'
+
+const { createMessageStream } = vi.hoisted(() => ({ createMessageStream: vi.fn() }))
+
+vi.mock('@anthropic-ai/sdk', () => ({
+  default: class {
+    messages = { stream: createMessageStream }
+    beta = { messages: this.messages }
+  },
+}))
+
+interface UpstreamUsage {
+  input_tokens: number
+  output_tokens: number
+  cache_read_input_tokens?: number | null
+  cache_creation_input_tokens?: number | null
+}
+
+const usageCases: Array<{
+  name: string
+  usage: UpstreamUsage
+  expectedInputTokens: number
+}> = [
+  {
+    name: 'uncached input',
+    usage: { input_tokens: 1200, output_tokens: 300 },
+    expectedInputTokens: 1200,
+  },
+  {
+    name: 'cache creation',
+    usage: { input_tokens: 2, output_tokens: 100, cache_creation_input_tokens: 8682 },
+    expectedInputTokens: 8684,
+  },
+  {
+    name: 'observed cache read and creation',
+    usage: { input_tokens: 2, output_tokens: 1044, cache_read_input_tokens: 264191, cache_creation_input_tokens: 8682 },
+    expectedInputTokens: 272875,
+  },
+  {
+    name: 'null cache fields',
+    usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: null, cache_creation_input_tokens: null },
+    expectedInputTokens: 10,
+  },
+]
+
+it.each(usageCases)('normalizes Anthropic $name without counting caches twice', async ({ usage, expectedInputTokens }) => {
+  createMessageStream.mockReset()
+  createMessageStream.mockReturnValue(Object.assign((async function* () {})(), {
+    finalMessage: async () => ({ usage, stop_reason: 'end_turn' }),
+  }))
+
+  const provider = new AnthropicProvider({
+    id: 'usage-test',
+    name: 'Usage test',
+    type: 'anthropic',
+    baseUrl: 'https://example.invalid',
+    auth: { kind: 'apiKey', value: 'test-key' },
+    models: [],
+  })
+  const events: LLMStreamEvent[] = []
+  for await (const event of provider.stream({
+    model: 'claude-opus-5-5',
+    messages: [{ role: 'user', content: 'hello' }],
+  })) {
+    events.push(event)
+  }
+
+  const doneEvent = events.find(event => event.type === 'done')
+  if (!doneEvent)
+    throw new Error('Expected a completed provider stream')
+
+  expect(doneEvent.usage).toEqual({
+    inputTokens: expectedInputTokens,
+    outputTokens: usage.output_tokens,
+    cacheReadTokens: usage.cache_read_input_tokens || undefined,
+    cacheWriteTokens: usage.cache_creation_input_tokens || undefined,
+  })
+  expect(estimateContextTokens(doneEvent.usage)).toBe(expectedInputTokens + usage.output_tokens)
+})
+
+it.each([0, 1, 131411, 137543, 273919])('keeps checkpoint categories consistent with %i used tokens', (usedTokens) => {
+  const originalCategories = [
+    { id: 'system_prompt', label: 'System prompt', estimatedTokens: 2613 },
+    { id: 'tools', label: 'Tool definitions', estimatedTokens: 5576 },
+    { id: 'rules', label: 'Rules', estimatedTokens: 16269 },
+    { id: 'skills', label: 'Skills', estimatedTokens: 6272 },
+    { id: 'mcp', label: 'MCP & dynamic tools', estimatedTokens: 3391 },
+    { id: 'conversation', label: 'Conversation', estimatedTokens: 103422 },
+  ]
+  const categories = structuredClone(originalCategories)
+  const frame = checkpoint([], usedTokens, 1000000, 'AGENT_MODE_AGENT', undefined, {
+    breakdownCategories: categories,
+  })
+  if (frame.message.case !== 'conversationCheckpointUpdate')
+    throw new Error('Expected a conversation checkpoint')
+
+  const tokenDetails = frame.message.value.tokenDetails
+  expect(tokenDetails?.usedTokens).toBe(usedTokens)
+  expect(categories).toEqual(originalCategories)
+
+  if (usedTokens === 0) {
+    expect(tokenDetails?.breakdown).toBeUndefined()
+    return
+  }
+
+  const breakdown = tokenDetails?.breakdown
+  if (!breakdown)
+    throw new Error('Expected a nonempty token breakdown')
+
+  expect(breakdown.totalUsedTokens).toBe(usedTokens)
+  expect(breakdown.categories.reduce((total, category) => total + category.estimatedTokens, 0)).toBe(usedTokens)
+  expect(breakdown.categories.every(category => Number.isInteger(category.estimatedTokens) && category.estimatedTokens > 0)).toBe(true)
+
+  if (usedTokens >= 137543) {
+    expect(breakdown.categories.slice(0, 5).map(category => category.estimatedTokens))
+      .toEqual(originalCategories.slice(0, 5).map(category => category.estimatedTokens))
+    expect(breakdown.categories.find(category => category.id === 'conversation')?.estimatedTokens)
+      .toBe(usedTokens - 34121)
+  }
+  else {
+    for (const originalCategory of originalCategories) {
+      const assignedTokens = breakdown.categories.find(category => category.id === originalCategory.id)?.estimatedTokens ?? 0
+      const proportionalTokens = originalCategory.estimatedTokens * usedTokens / 137543
+      expect(Math.abs(assignedTokens - proportionalTokens)).toBeLessThan(1)
+    }
+  }
+})

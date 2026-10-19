@@ -69,6 +69,25 @@ export function createSubagentEditor(postMessage: (message: unknown) => void) {
     selected(row: SubagentRow) {
       return this.models().find(option => option.id === this.effective(row)?.modelId)
     },
+    modelInheritanceLabel(row: SubagentRow): string {
+      if (row === 'default')
+        return 'Inherit main agent model at runtime'
+      const selection = this.draft.default
+      if (!selection)
+        return 'Use unified default (main agent model at runtime)'
+      const model = this.models().find(option => option.id === selection.modelId)
+      return `Use unified default (${model?.label ?? `Missing model: ${selection.modelId}`})`
+    },
+    parameterDefaultLabel(row: SubagentRow, field: 'reasoningEffort' | 'fast' | 'contextTokenLimit'): string {
+      const model = this.selected(row)?.model
+      if (!model)
+        return 'Model default (unresolved)'
+      if (field === 'reasoningEffort')
+        return `Model default (${model.thinking ? model.thinkingLevel ?? 'unresolved' : 'Off'})`
+      if (field === 'fast')
+        return `Model default (${model.fastMode ? 'On' : 'Off'})`
+      return `Model default (${model.contextTokenLimit ?? 'unset'})`
+    },
     efforts(row: SubagentRow) {
       const selected = this.selected(row)
       return selected?.providerType.startsWith('openai')

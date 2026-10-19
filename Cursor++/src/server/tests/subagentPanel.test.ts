@@ -25,15 +25,36 @@ describe('subagent panel', () => {
     editor.setParameter('default', 'reasoningEffort', 'high')
     editor.setParameter('default', 'fast', 'false')
     editor.setParameter('default', 'contextTokenLimit', '256000')
-    expect(editor.own('shell')).toBeUndefined()
-    expect(editor.summary('shell')).toBe('first / Model / Reasoning: high / Fast: Off / Context: 256000')
-    editor.setModel('shell', 'second-internal')
-    expect(editor.own('shell')).toEqual({ modelId: 'second-internal' })
-    editor.setModel('shell', '')
-    expect(editor.summary('shell')).toContain('Fast: Off')
+    expect(editor.own('deepResearch')).toBeUndefined()
+    expect(editor.modelInheritanceLabel('deepResearch')).toBe('Use unified default (first / Model)')
+    expect(editor.summary('deepResearch')).toBe('first / Model / Reasoning: high / Fast: Off / Context: 256000')
+    editor.setModel('deepResearch', 'second-internal')
+    expect(editor.own('deepResearch')).toEqual({ modelId: 'second-internal' })
+    editor.setModel('deepResearch', '')
+    expect(editor.summary('deepResearch')).toContain('Fast: Off')
     editor.setModel('default', 'deleted')
-    expect(editor.summary('shell')).toContain('Missing model: deleted')
+    expect(editor.summary('deepResearch')).toContain('Missing model: deleted')
     expect(editor.own('default')).toEqual({ modelId: 'deleted' })
+  })
+
+  it('labels model defaults without turning inherited values into overrides', () => {
+    const { editor } = createEditor()
+    expect(editor.rows).toEqual(['default', 'explore', 'generalPurpose', 'deepResearch'])
+    expect(editor.modelInheritanceLabel('default')).toContain('main agent model at runtime')
+    editor.providers = [{
+      id: 'provider',
+      name: 'austin-oai',
+      type: 'openai-responses',
+      baseUrl: '',
+      auth: { kind: 'apiKey', value: '' },
+      models: [{ id: 'selected', apiModel: 'gpt-6-luna', displayName: 'gpt-6-luna', thinking: true, thinkingLevel: 'max', fastMode: true, contextTokenLimit: 600000 }],
+    }]
+    editor.setModel('default', 'selected')
+    expect(editor.modelInheritanceLabel('deepResearch')).toBe('Use unified default (austin-oai / gpt-6-luna)')
+    expect(editor.parameterDefaultLabel('default', 'reasoningEffort')).toBe('Model default (max)')
+    expect(editor.parameterDefaultLabel('default', 'fast')).toBe('Model default (On)')
+    expect(editor.parameterDefaultLabel('default', 'contextTokenLimit')).toBe('Model default (600000)')
+    expect(editor.own('deepResearch')).toBeUndefined()
   })
 
   it('requires a matching save ACK and preserves the failed draft', () => {

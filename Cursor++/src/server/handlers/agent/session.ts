@@ -2,15 +2,34 @@
  * Agent Session 管理
  *
  * SSE 降级模式下，Client 通过两个独立通道通信:
- *   - BidiAppend (unary) — 发送 AgentClientMessage (data=base64 proto)
+ *   - BidiAppend (unary) — 发送 AgentClientMessage (hex data / dataBinary)
  *   - RunSSE (server_streaming) — 接收 AgentServerMessage 流
  *
  * 两者通过 requestId 关联。Session 维护一个 per-requestId 的消息队列，
  * BidiAppend 写入消息，RunSSE 消费消息并驱动 LLM 调用。
  */
+import { createHash } from 'node:crypto';
 import { fromBinary, toJson } from '@bufbuild/protobuf';
+import { Code, ConnectError } from '@connectrpc/connect';
 import { AgentClientMessageSchema } from '../../gen/agent_v1_pb';
 import { logger } from '../../logger';
+
+interface PendingAppend {
+    message: Record<string, unknown>;
+    digest: string;
+    byteLength: number;
+}
+
+interface AppendSequenceState {
+    nextSequence: bigint;
+    pending: Map<bigint, PendingAppend>;
+    pendingBytes: number;
+}
+
+// Local limits on each reorder buffer, not limits on ordinary tool output.
+export const MAX_PENDING_APPENDS = 1024;
+export const MAX_PENDING_APPEND_BYTES = 64 * 1024 * 1024;
+export const SESSION_RETENTION_MS = 30_000;
 
 /**
  * 后台 job 登记项。
@@ -45,6 +64,10 @@ export interface AgentSession {
     notify: (() => void) | null;
     listeners: Set<() => void>;
     closed: boolean;
+    appendSequence?: AppendSequenceState;
+    transportError?: unknown;
+    transportSignal?: AbortSignal;
+    expirationTimer?: ReturnType<typeof setTimeout>;
     /**
      * 后台 job 注册表 (key = task_id 字符串形式: shell 用 shellId, subagent 用 agentId)。
      * 转后台时登记, AwaitShell 据此分流 readArgs / subagentAwaitArgs。
@@ -123,6 +146,8 @@ function extractCancelReason(json: Record<string, unknown>): string | undefined 
  * waitForMessageMatching 的 predicate 会匹配,留在 messages 里只会无限堆积。
  */
 function ingestSessionMessage(session: AgentSession, json: Record<string, unknown>): void {
+    if (session.closed || session.cancelledReason !== undefined || 'clientHeartbeat' in json)
+        return;
     if (isContextInjection(json)) {
         logger.debug({ requestId: session.requestId }, '[SESSION] dropping context injection (run-time injection unsupported)');
         return;
@@ -130,9 +155,11 @@ function ingestSessionMessage(session: AgentSession, json: Record<string, unknow
     const cancelReason = extractCancelReason(json);
     if (cancelReason !== undefined) {
         // 只认第一次 —— 客户端可能重复发,reason 以最先到达的为准
-        if (session.cancelledReason === undefined) {
-            session.cancelledReason = cancelReason;
-            logger.info({ requestId: session.requestId, reason: cancelReason }, '[CANCEL] client cancelled the run');
+        session.cancelledReason = cancelReason;
+        logger.info({ requestId: session.requestId, reason: cancelReason }, '[CANCEL] client cancelled the run');
+        if (session.appendSequence) {
+            session.appendSequence.pending.clear();
+            session.appendSequence.pendingBytes = 0;
         }
     }
     else {
@@ -168,10 +195,53 @@ export function pushSessionMessage(session: AgentSession, json: Record<string, u
 
 export function markSessionClosed(session: AgentSession): void {
     session.closed = true;
+    if (session.appendSequence) {
+        session.appendSequence.pending.clear();
+        session.appendSequence.pendingBytes = 0;
+    }
     notifyAll(session);
 }
 
 const sessions = new Map<string, AgentSession>();
+
+export function attachSessionTransport(session: AgentSession, signal: AbortSignal): () => void {
+    if (session.transportError !== undefined)
+        throw session.transportError;
+    if (session.closed || session.cancelledReason !== undefined)
+        throw new ConnectError('Agent session is closed; use a new request ID', Code.FailedPrecondition);
+    if (session.transportSignal)
+        throw new ConnectError('Agent session already has a RunSSE consumer', Code.AlreadyExists);
+    session.transportSignal = signal;
+    if (session.expirationTimer) {
+        clearTimeout(session.expirationTimer);
+        session.expirationTimer = undefined;
+    }
+    // Only the long-lived RunSSE signal owns this session, never BidiAppend.
+    const onAbort = (): void => markSessionClosed(session);
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted)
+        onAbort();
+    return () => signal.removeEventListener('abort', onAbort);
+}
+
+function expireSessionLater(session: AgentSession): void {
+    if (session.expirationTimer)
+        clearTimeout(session.expirationTimer);
+    session.expirationTimer = setTimeout(() => {
+        markSessionClosed(session);
+        session.messages.length = 0;
+        session.backgroundJobs.clear();
+        if (sessions.get(session.requestId) === session)
+            sessions.delete(session.requestId);
+    }, SESSION_RETENTION_MS);
+    session.expirationTimer.unref?.();
+}
+
+function rejectSession(session: AgentSession, error: ConnectError): never {
+    session.transportError = error;
+    markSessionClosed(session);
+    throw error;
+}
 
 export function getOrCreateSession(requestId: string): AgentSession {
     let session = sessions.get(requestId);
@@ -179,26 +249,66 @@ export function getOrCreateSession(requestId: string): AgentSession {
         // 复用 createEphemeralSession —— 两处各自写字面量时,新增字段容易只补一处
         session = createEphemeralSession(requestId);
         sessions.set(requestId, session);
+        // An append can arrive before RunSSE; unclaimed input must expire.
+        expireSessionLater(session);
         logger.debug({ requestId }, '[SESSION] created');
     }
     return session;
 }
 
 /** BidiAppend 调用时，将消息推入 session 队列 */
-export function appendMessage(requestId: string, data: string): void {
-    const session = getOrCreateSession(requestId);
+export function appendMessage(requestId: string, data: string, appendSeqno: bigint, dataBinary: Uint8Array): void {
+    if (appendSeqno < 0n)
+        throw new ConnectError('BidiAppend append_seqno must be non-negative', Code.InvalidArgument);
+    if (data && (data.length % 2 !== 0 || !/^[\da-f]+$/i.test(data)))
+        throw new ConnectError('BidiAppend data must be a hexadecimal protobuf payload', Code.InvalidArgument);
+    const hexBytes = data ? Buffer.from(data, 'hex') : undefined;
+    if (hexBytes && dataBinary.length && !hexBytes.equals(dataBinary))
+        throw new ConnectError('BidiAppend data and data_binary disagree', Code.InvalidArgument);
+    const bytes = dataBinary.length ? dataBinary : hexBytes;
+    if (!bytes?.length)
+        throw new ConnectError('BidiAppend requires data or data_binary', Code.InvalidArgument);
 
-    // data 是 proto string 类型，实际承载的是 protobuf binary 的 hex 字符串表示。
-    // "0ad88200a00012..." → hex decode → protobuf bytes
+    const session = getOrCreateSession(requestId);
+    if (session.closed || session.cancelledReason !== undefined)
+        throw new ConnectError('BidiAppend session is closed; use a new request ID', Code.FailedPrecondition);
+    // Adapted from upstream PR #23: retry identity is the original sequence.
+    const sequence = session.appendSequence ??= { nextSequence: 0n, pending: new Map(), pendingBytes: 0 };
+    if (appendSeqno < sequence.nextSequence)
+        return;
+    const digest = createHash('sha256').update(bytes).digest('hex');
+    const pendingAppend = sequence.pending.get(appendSeqno);
+    if (pendingAppend) {
+        if (pendingAppend.digest !== digest)
+            rejectSession(session, new ConnectError('BidiAppend reused a pending seqno with different data', Code.InvalidArgument));
+        return;
+    }
+
+    let message: Record<string, unknown>;
     try {
-        const bytes = Buffer.from(data, 'hex');
         const clientMsg = fromBinary(AgentClientMessageSchema, bytes);
-        const json = toJson(AgentClientMessageSchema, clientMsg) as Record<string, unknown>;
-        const keys = Object.keys(json);
-        logger.info({ requestId, keys, protoBytes: bytes.length }, '[SESSION] appendMessage');
-        ingestSessionMessage(session, json);
-    } catch (e) {
-        logger.warn({ requestId, dataLen: data.length, error: (e as Error).message }, '[SESSION] proto decode failed');
+        message = toJson(AgentClientMessageSchema, clientMsg) as Record<string, unknown>;
+    } catch (error) {
+        rejectSession(session, new ConnectError('BidiAppend contains invalid AgentClientMessage protobuf', Code.InvalidArgument, undefined, undefined, error));
+    }
+    if (appendSeqno === sequence.nextSequence) {
+        // Gap-filling input may drain a full buffer, so do not charge a new slot.
+        sequence.nextSequence++;
+        ingestSessionMessage(session, message);
+    } else {
+        if (sequence.pending.size >= MAX_PENDING_APPENDS
+            || bytes.byteLength > MAX_PENDING_APPEND_BYTES - sequence.pendingBytes)
+            rejectSession(session, new ConnectError('BidiAppend reorder buffer limit exceeded', Code.ResourceExhausted));
+        sequence.pending.set(appendSeqno, { message, digest, byteLength: bytes.byteLength });
+        sequence.pendingBytes += bytes.byteLength;
+    }
+    while (!session.closed && session.cancelledReason === undefined) {
+        const nextAppend = sequence.pending.get(sequence.nextSequence);
+        if (!nextAppend)
+            break;
+        sequence.pending.delete(sequence.nextSequence++);
+        sequence.pendingBytes -= nextAppend.byteLength;
+        ingestSessionMessage(session, nextAppend.message);
     }
 }
 
@@ -222,6 +332,8 @@ export async function waitForMessageMatching(
     predicate: (msg: Record<string, unknown>) => boolean,
     timeoutMs: number | null = 30_000,
 ): Promise<Record<string, unknown> | null> {
+    if (session.transportError !== undefined)
+        throw session.transportError;
     // 先检查队列中是否已有匹配消息
     const idx = session.messages.findIndex(predicate);
     if (idx >= 0) {
@@ -231,7 +343,7 @@ export async function waitForMessageMatching(
     // session.cancelledReason 区分二者,把前者转成 AgentRunAbortedError
     if (session.closed || session.cancelledReason !== undefined) return null;
 
-    return new Promise<Record<string, unknown> | null>((resolve) => {
+    return new Promise<Record<string, unknown> | null>((resolve, reject) => {
         let resolved = false;
 
         const cleanup = () => {
@@ -252,6 +364,11 @@ export async function waitForMessageMatching(
         const listener = () => {
             if (resolved)
                 return;
+            if (session.transportError !== undefined) {
+                cleanup();
+                reject(session.transportError);
+                return;
+            }
             const i = session.messages.findIndex(predicate);
             if (i >= 0) {
                 cleanup();
@@ -290,9 +407,11 @@ export async function waitForInteractionResponse(
 export function closeSession(requestId: string): void {
     const session = sessions.get(requestId);
     if (session) {
-        session.closed = true;
-        notifyAll(session);
-        sessions.delete(requestId);
+        markSessionClosed(session);
+        session.messages.length = 0;
+        session.backgroundJobs.clear();
+        // Keep a short tombstone so late retries cannot recreate the old run.
+        expireSessionLater(session);
         logger.debug({ requestId }, '[SESSION] closed');
     }
 }

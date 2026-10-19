@@ -193,6 +193,12 @@ it('buildMessages produces official-style system and structured user content', (
             rules: [
               {
                 content: 'Always reply in Chinese',
+                source: 'USER',
+                type: { global: {} },
+              },
+              {
+                content: 'Keep workspace tidy',
+                fullPath: '/workspace/app/.cursor/rules/general.md',
                 type: { global: {} },
               },
               {
@@ -232,6 +238,7 @@ it('buildMessages produces official-style system and structured user content', (
   expect(preambleUserContent).toMatch(/<user_rules/)
   expect(preambleUserContent).toMatch(/Always reply in Chinese/)
   expect(preambleUserContent).toMatch(/<always_applied_workspace_rules/)
+  expect(preambleUserContent).toMatch(/Keep workspace tidy/)
   // fileGlobbed 正文不预载，读取匹配文件后才通过 related_cursor_rules 注入。
   expect(preambleUserContent).not.toMatch(/Use pnpm/)
   expect(preambleUserContent).toMatch(/<agent_requestable_workspace_rules/)

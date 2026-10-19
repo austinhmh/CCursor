@@ -98,7 +98,22 @@ function normalizeBreakdownCategories(
     return undefined
 
   const categorizedTotal = normalized.reduce((sum, category) => sum + category.estimatedTokens, 0)
-  const residual = Math.max(0, Math.round(usedTokens) - categorizedTotal)
+  const targetTotal = Math.max(0, Math.round(usedTokens))
+  if (categorizedTotal > targetTotal) {
+    let cumulativeEstimatedTokens = 0
+    let cumulativeAssignedTokens = 0
+    return normalized
+      .map((category) => {
+        cumulativeEstimatedTokens += category.estimatedTokens
+        const nextCumulativeAssignedTokens = Math.round(cumulativeEstimatedTokens * targetTotal / categorizedTotal) // Round cumulative shares to preserve the exact total.
+        const estimatedTokens = nextCumulativeAssignedTokens - cumulativeAssignedTokens
+        cumulativeAssignedTokens = nextCumulativeAssignedTokens
+        return { ...category, estimatedTokens }
+      })
+      .filter(category => category.estimatedTokens > 0)
+  }
+
+  const residual = targetTotal - categorizedTotal
   if (residual === 0)
     return normalized
 

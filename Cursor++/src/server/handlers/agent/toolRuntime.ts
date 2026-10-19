@@ -703,8 +703,9 @@ async function* runToolCallInner(params: Parameters<typeof runToolCall>[0]): Asy
                             : 'agent';
                     if (targetModeId !== 'agent' && targetModeId !== 'plan')
                         return { result: { case: 'error', value: { error: 'Unsupported target mode' } } };
+                    const fromModeId = params.mode.replace('AGENT_MODE_', '').toLowerCase();
                     params.onModeChanged?.(`AGENT_MODE_${targetModeId.toUpperCase()}`);
-                    return { result: { case: 'success', value: { toModeId: targetModeId } } };
+                    return { result: { case: 'success', value: { fromModeId, toModeId: targetModeId } } };
                 }
                 return { result: { case: 'error', value: { error: 'Mode switch rejected by user' } } };
             },

@@ -1,5 +1,5 @@
 import type { ProviderType } from '../data/defaults'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { create, fromBinary, toBinary, toJson } from '@bufbuild/protobuf'
@@ -118,11 +118,22 @@ describe('subagent selection contracts', () => {
 
   it('uses whole selections and leaves normal resume, custom types and native defaults unchanged', async () => {
     expect(buildExecArgs('Task', { prompt: 'Inspect' }, 'call', { currentModelId: 'native' }).modelId).toBe('native')
-    await saveSubagentConfig({ schemaVersion: 1, default: { modelId: 'openai-responses', reasoningEffort: 'high', fast: false }, overrides: { shell: { modelId: 'anthropic' } } })
-    expect(resolveConfiguredSubagent('shell', undefined)).toEqual({ modelId: 'anthropic', modelParameters: [] })
-    expect(resolveConfiguredSubagent('shell', 'self')?.modelId).toBe('anthropic')
-    expect(resolveConfiguredSubagent('shell', 'existing')).toBeUndefined()
+    await saveSubagentConfig({ schemaVersion: 1, default: { modelId: 'openai-responses', reasoningEffort: 'high', fast: false }, overrides: { deepResearch: { modelId: 'anthropic' } } })
+    expect(resolveConfiguredSubagent('deepResearch', undefined)).toEqual({ modelId: 'anthropic', modelParameters: [] })
+    expect(resolveConfiguredSubagent('deepResearch', 'self')?.modelId).toBe('anthropic')
+    expect(resolveConfiguredSubagent('deepResearch', 'existing')).toBeUndefined()
     expect(resolveConfiguredSubagent('custom', undefined)).toBeUndefined()
+  })
+
+  it('migrates the former shell setting on read and writes only the new key on save', async () => {
+    writeFileSync(configuration.path, JSON.stringify({ schemaVersion: 1, overrides: { shell: { modelId: 'anthropic' } } }))
+    expect(getSubagentConfig().overrides?.deepResearch?.modelId).toBe('anthropic')
+    expect(resolveConfiguredSubagent('deepResearch', undefined)?.modelId).toBe('anthropic')
+    await saveSubagentConfig(getSubagentConfig())
+    const saved = JSON.parse(readFileSync(configuration.path, 'utf8'))
+    expect(saved.overrides).toEqual({ deepResearch: { modelId: 'anthropic' } })
+    writeFileSync(configuration.path, JSON.stringify({ schemaVersion: 1, overrides: { shell: { modelId: 'anthropic' }, deepResearch: { modelId: 'gemini' } } }))
+    expect(getSubagentConfig().overrides?.deepResearch?.modelId).toBe('gemini')
   })
 
   it.each(['openai-responses', 'anthropic', 'gemini'])('passes %s parameters through binary schema, child parsing and provider preparation', async (modelId) => {

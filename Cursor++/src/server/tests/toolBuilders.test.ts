@@ -5,6 +5,7 @@ import { AgentServerMessageSchema } from '../gen/agent_v1_pb'
 import { execMessage, partialToolCall, toolCallCompleted, toolCallStarted } from '../handlers/agent/stream'
 import {
   buildExecToolResult,
+  buildToolArgs,
   buildToolResultText,
   isToolResultError,
   normalizeToolResult,
@@ -340,6 +341,22 @@ it('task tool maps a normal resume id to resumeAgentId (not fork)', () => {
 
   expect(args.resumeAgentId).toBe('agent-123')
   expect(args.forkAgentId).toBeUndefined()
+})
+
+it('deepResearch displays its identity but executes with generalPurpose capabilities', () => {
+  const started = buildToolArgs('Subagent', { subagent_type: 'deepResearch', description: 'Investigate', prompt: 'Trace the bug' }, 'call-research')
+  const startedFrame = toolCallStarted('call-research', 'taskToolCall', started, 'model-research')
+  expect(toJsonString(AgentServerMessageSchema, startedFrame)).toContain('"name":"deepResearch"')
+  for (const readonly of [true, false]) {
+    const args = buildExecArgs('Subagent', { subagent_type: 'deepResearch', prompt: 'Trace the bug', readonly }, 'call-research', { currentModelId: 'parent-model' })
+    expect(args.subagentType).toBe('generalPurpose')
+    expect(args.modelId).toBe('parent-model')
+    expect(args.readonly).toBe(readonly)
+    expect(args.prompt).toContain('deep research specialist')
+    expect(args.prompt).toContain('Task:\nTrace the bug')
+  }
+  const resumed = buildExecArgs('Task', { subagent_type: 'deepResearch', prompt: 'Continue', resume: 'existing-agent' }, 'call-resume')
+  expect(resumed.prompt).toBe('Continue')
 })
 
 it('task tool result maps subagent success into official task success shape', () => {

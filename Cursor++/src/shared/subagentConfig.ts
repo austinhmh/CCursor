@@ -1,4 +1,4 @@
-export const subagentTypes = ['explore', 'generalPurpose', 'shell'] as const
+export const subagentTypes = ['explore', 'generalPurpose', 'deepResearch'] as const
 export type SubagentType = typeof subagentTypes[number]
 export const reasoningEfforts = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 export type ReasoningEffort = typeof reasoningEfforts[number]
@@ -60,11 +60,14 @@ export function parseSubagentConfig(value: unknown): SubagentConfig {
   if (record.default !== undefined)
     config.default = parseSubagentSelection(record.default)
   if (record.overrides !== undefined) {
-    const rawOverrides = requireRecord(record.overrides, subagentTypes, 'overrides')
+    const rawOverrides = requireRecord(record.overrides, [...subagentTypes, 'shell'], 'overrides')
     const overrides: Partial<Record<SubagentType, SubagentSelection>> = {}
     for (const subagentType of subagentTypes) {
-      if (rawOverrides[subagentType] !== undefined)
-        overrides[subagentType] = parseSubagentSelection(rawOverrides[subagentType])
+      const selection = subagentType === 'deepResearch'
+        ? rawOverrides.deepResearch ?? rawOverrides.shell
+        : rawOverrides[subagentType]
+      if (selection !== undefined)
+        overrides[subagentType] = parseSubagentSelection(selection)
     }
     if (Object.keys(overrides).length > 0)
       config.overrides = overrides

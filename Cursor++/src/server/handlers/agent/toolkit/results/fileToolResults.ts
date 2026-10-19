@@ -197,8 +197,8 @@ export function buildFileToolResultText(
         case 'readToolCall': {
             if (resultCaseName === 'success') {
                 const output = obj(value.output);
-                if (output.case === 'content' && typeof output.value === 'string') return truncate(output.value, 12000);
-                if (typeof output.content === 'string') return truncate(output.content, 12000);
+                if (output.case === 'content' && typeof output.value === 'string') return output.value;
+                if (typeof output.content === 'string') return output.content;
                 if (output.case === 'data' || output.case === 'dataBlobId' || output.case === 'contentBlobId')
                     return `[Binary file: ${str(value.path, str(input.path))} (${num(value.fileSize)} bytes)]`;
                 return truncate(JSON.stringify(value));

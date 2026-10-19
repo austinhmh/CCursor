@@ -198,6 +198,8 @@ function inferRetryable(rawMessage: string): boolean {
 
 /** 工具执行层错误 (非用户 abort, 非 tool 自身返回的 error envelope) */
 export function makeToolError(cause: unknown, toolName?: string): ConnectError {
+  if (cause instanceof ConnectError && cause.findDetails(ErrorDetailsSchema).length > 0)
+    return cause
   const message = extractErrorMessage(cause)
   return makeByokConnectError({
     errorCode: ErrorDetails_Error.CUSTOM,

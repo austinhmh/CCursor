@@ -45,8 +45,10 @@ function mapThinkingLevelToAnthropicEffort(level: NonNullable<LLMStreamRequest['
 export class AnthropicProvider implements LLMProvider {
     readonly name = 'anthropic';
     private client: Anthropic;
+    private promptCacheTtl: ProviderEntry['promptCacheTtl'];
 
     constructor(entry: ProviderEntry) {
+        this.promptCacheTtl = entry.promptCacheTtl;
         const opts: ConstructorParameters<typeof Anthropic>[0] = {};
         if (entry.baseUrl) {
             opts.baseURL = entry.baseUrl;
@@ -79,7 +81,7 @@ export class AnthropicProvider implements LLMProvider {
             }, '[HISTORY_REPAIR] provider conversation transformed');
         }
         const encoded = encodeAnthropicRequestMessages(transformed);
-        const cached = applyAnthropicCacheBreakpoints(encoded.system, encoded.messages);
+        const cached = applyAnthropicCacheBreakpoints(encoded.system, encoded.messages, this.promptCacheTtl);
         assertValidAnthropicToolUseContract(cached.messages);
 
         const params: Anthropic.MessageCreateParamsStreaming = {
@@ -186,19 +188,21 @@ export class AnthropicProvider implements LLMProvider {
         const finalMessage = await stream.finalMessage();
         const cacheRead = finalMessage.usage.cache_read_input_tokens ?? 0;
         const cacheWrite = finalMessage.usage.cache_creation_input_tokens ?? 0;
+        const totalInputTokens = finalMessage.usage.input_tokens + cacheRead + cacheWrite; // Normalize the three disjoint Anthropic input buckets.
         if (cacheRead || cacheWrite) {
             logger.info({
                 model: request.model,
                 cacheRead,
                 cacheWrite,
                 input: finalMessage.usage.input_tokens,
+                totalInputTokens, // Preserve raw input alongside the normalized total.
             }, '[ANTHROPIC] prompt cache');
         }
         yield {
             type: 'done',
             stopReason: finalMessage.stop_reason ?? 'end_turn',
             usage: {
-                inputTokens: finalMessage.usage.input_tokens,
+                inputTokens: totalInputTokens, // Downstream consumers receive the complete prompt size.
                 outputTokens: finalMessage.usage.output_tokens,
                 cacheReadTokens: cacheRead || undefined,
                 cacheWriteTokens: cacheWrite || undefined,

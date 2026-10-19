@@ -56,6 +56,7 @@ function canonicalProvider(provider: any): any {
     models: canonicalValue(Array.isArray(provider.models) ? provider.models : []),
     ...(provider.proxyUrl ? { proxyUrl: provider.proxyUrl } : {}),
     ...(headers && Object.keys(headers).length > 0 ? { headers } : {}),
+    ...(provider.promptCacheTtl === '1h' ? { promptCacheTtl: '1h' } : {}),
   }
 }
 

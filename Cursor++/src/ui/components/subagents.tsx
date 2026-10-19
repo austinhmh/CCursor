@@ -18,8 +18,8 @@ export function Subagents() {
           <fieldset class="model-body" x-bind:disabled="$store.app.subagents.busy || !$store.app.subagents.committed">
             <div class="field">
               <label x-bind:for="'subagent-model-' + row">Model</label>
-              <select x-bind:id="'subagent-model-' + row" x-bind:value="$store.app.subagents.own(row)?.modelId || ''" x-on:change="$store.app.subagents.setModel(row, $event.target.value)">
-                <option value="" x-text="row === 'default' ? 'Keep existing Cursor behavior' : 'Use unified default'" />
+              <select x-bind:id="'subagent-model-' + row" x-effect="$store.app.subagents.models(); const value = $store.app.subagents.own(row)?.modelId || ''; $nextTick(() => { $el.value = value })" x-on:change="$store.app.subagents.setModel(row, $event.target.value)">
+                <option value="" x-text="$store.app.subagents.modelInheritanceLabel(row)" />
                 <template x-if="$store.app.subagents.own(row) && !$store.app.subagents.selected(row)">
                   <option x-bind:value="$store.app.subagents.own(row).modelId" x-text="'Missing model: ' + $store.app.subagents.own(row).modelId" />
                 </template>
@@ -32,15 +32,15 @@ export function Subagents() {
               <div class="field-row">
                 <div class="field">
                   <label x-bind:for="'subagent-effort-' + row">Reasoning</label>
-                  <select x-bind:id="'subagent-effort-' + row" x-bind:value="$store.app.subagents.own(row)?.reasoningEffort || ''" x-on:change="$store.app.subagents.setParameter(row, 'reasoningEffort', $event.target.value)">
-                    <option value="">Model default</option>
+                  <select x-bind:id="'subagent-effort-' + row" x-effect="$store.app.subagents.efforts(row); const value = $store.app.subagents.own(row)?.reasoningEffort || ''; $nextTick(() => { $el.value = value })" x-on:change="$store.app.subagents.setParameter(row, 'reasoningEffort', $event.target.value)">
+                    <option value="" x-text="$store.app.subagents.parameterDefaultLabel(row, 'reasoningEffort')" />
                     <template x-for="effort in $store.app.subagents.efforts(row)" x-bind:key="effort"><option x-bind:value="effort" x-text="effort" /></template>
                   </select>
                 </div>
                 <div class="field">
                   <label x-bind:for="'subagent-fast-' + row">Fast</label>
-                  <select x-bind:id="'subagent-fast-' + row" x-bind:disabled="!$store.app.subagents.selected(row)?.model.parameters?.fast" x-bind:value="$store.app.subagents.own(row)?.fast === undefined ? '' : String($store.app.subagents.own(row).fast)" x-on:change="$store.app.subagents.setParameter(row, 'fast', $event.target.value)">
-                    <option value="">Model default</option>
+                  <select x-bind:id="'subagent-fast-' + row" x-bind:disabled="!$store.app.subagents.selected(row)?.model.parameters?.fast" x-effect="const value = $store.app.subagents.own(row)?.fast === undefined ? '' : String($store.app.subagents.own(row).fast); $nextTick(() => { $el.value = value })" x-on:change="$store.app.subagents.setParameter(row, 'fast', $event.target.value)">
+                    <option value="" x-text="$store.app.subagents.parameterDefaultLabel(row, 'fast')" />
                     <option value="true">On</option>
                     <option value="false">Off</option>
                   </select>
@@ -48,8 +48,8 @@ export function Subagents() {
               </div>
               <div class="field">
                 <label x-bind:for="'subagent-context-' + row">Context</label>
-                <select x-bind:id="'subagent-context-' + row" x-bind:value="$store.app.subagents.own(row)?.contextTokenLimit || ''" x-on:change="$store.app.subagents.setParameter(row, 'contextTokenLimit', $event.target.value)">
-                  <option value="">Model default</option>
+                <select x-bind:id="'subagent-context-' + row" x-effect="$store.app.subagents.contexts(row); const value = String($store.app.subagents.own(row)?.contextTokenLimit || ''); $nextTick(() => { $el.value = value })" x-on:change="$store.app.subagents.setParameter(row, 'contextTokenLimit', $event.target.value)">
+                  <option value="" x-text="$store.app.subagents.parameterDefaultLabel(row, 'contextTokenLimit')" />
                   <template x-for="limit in $store.app.subagents.contexts(row)" x-bind:key="limit"><option x-bind:value="limit" x-text="limit" /></template>
                 </select>
               </div>

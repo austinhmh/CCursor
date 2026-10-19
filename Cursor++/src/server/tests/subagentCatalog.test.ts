@@ -3,6 +3,16 @@ import { getCursorAgentTools } from '../handlers/agent/cursorTools'
 import { contextualizeSubagentTools } from '../handlers/agent/subagentCatalog'
 
 describe('custom Subagent catalog', () => {
+  it('advertises deepResearch across provider tool schemas', () => {
+    for (const provider of ['anthropic', 'openai-chat', 'openai-responses', 'gemini'] as const) {
+      const task = getCursorAgentTools(provider).find(tool => tool.name === 'Task' || tool.name === 'Subagent')!
+      const subtype = (task.inputSchema.properties as Record<string, { enum: string[] }>).subagent_type
+      expect(subtype.enum).toContain('deepResearch')
+      expect(subtype.enum).not.toContain('shell')
+      expect(task.description).toContain('deepResearch: Investigate difficult problems')
+    }
+  })
+
   it('adds ref-only restored custom subagents to Task schema without mutating the registry', () => {
     const original = getCursorAgentTools('anthropic')
     const taskBefore = original.find(tool => tool.name === 'Task')!

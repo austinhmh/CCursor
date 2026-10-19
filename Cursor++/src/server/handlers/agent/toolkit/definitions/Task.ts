@@ -2,6 +2,12 @@ import { str } from '../shared';
 import type { ToolRegistryEntry } from '../types';
 import { resolveConfiguredSubagent } from '../../subagentModelSelection';
 
+const DEEP_RESEARCH_PROMPT = [
+    'You are a deep research specialist for difficult engineering problems.',
+    'Investigate root causes using concrete evidence, trace relevant components, and review proposed solutions for correctness, compatibility, performance, security, and regression risk.',
+    'Return findings, unresolved risks, a recommended solution, and verification steps. Only modify files if the parent task authorizes implementation.',
+].join('\n');
+
 function buildTaskSubagentType(name: string): Record<string, unknown> | undefined {
     switch (name) {
         case 'explore': return { type: { case: 'explore', value: {} } };
@@ -81,7 +87,7 @@ Usage notes:
 Available subagent_types and a quick description of what they do:
 - generalPurpose: General-purpose agent for researching complex questions, searching for code, and executing multi-step tasks. Use when searching for a keyword or file and not confident you'll find the match quickly.
 - explore: Fast, readonly agent specialized for exploring codebases. Use this when you need to quickly find files by patterns (eg. "src/components/**/*.tsx"), search code for keywords (eg. "API endpoints"), or answer questions about the codebase (eg. "how do API endpoints work?"). This agent operates in read-only mode and cannot modify files. When calling this agent, specify the desired thoroughness level: "quick" for basic searches, "medium" for moderate exploration, or "very thorough" for comprehensive analysis across multiple locations and naming conventions.
-- shell: Command execution specialist for running bash commands. Use this for git operations, command execution, and other terminal tasks.
+- deepResearch: Investigate difficult problems in depth, verify root causes, and review solution correctness and risks.
 - best-of-n-runner: Run a task in an isolated git worktree. Each best-of-n-runner gets its own branch and working directory. Use for best-of-N parallel attempts or isolated experiments.
 - security-review: Security audit specialist. Performs security-focused code review covering common vulnerability patterns, authentication/authorization issues, and data handling concerns.
 - cursorBlameLearning: Code history analyst. Produces story-style learning reports about how code was built — who changed it, why, what tradeoffs were discussed. Use when the user asks about history, evolution, authorship, or rationale.
@@ -112,7 +118,7 @@ When choosing a model, prefer \`fast\` for quick, straightforward tasks to minim
                             "enum": [
                                     "generalPurpose",
                                     "explore",
-                                    "shell",
+                                    "deepResearch",
                                     "best-of-n-runner",
                                     "security-review",
                                     "cursorBlameLearning"
@@ -188,7 +194,7 @@ Usage notes:
 Available subagent_types and a quick description of what they do:
 - generalPurpose: General-purpose agent for researching complex questions, searching for code, and executing multi-step tasks. Use when searching for a keyword or file and not confident you'll find the match quickly.
 - explore: Fast, readonly agent specialized for exploring codebases. Use this when you need to quickly find files by patterns (eg. "src/components/**/*.tsx"), search code for keywords (eg. "API endpoints"), or answer questions about the codebase (eg. "how do API endpoints work?"). This agent operates in read-only mode and cannot modify files. When calling this agent, specify the desired thoroughness level: "quick" for basic searches, "medium" for moderate exploration, or "very thorough" for comprehensive analysis across multiple locations and naming conventions.
-- shell: Command execution specialist for running bash commands. Use this for git operations, command execution, and other terminal tasks.
+- deepResearch: Investigate difficult problems in depth, verify root causes, and review solution correctness and risks.
 - best-of-n-runner: Run a task in an isolated git worktree. Each best-of-n-runner gets its own branch and working directory. Use for best-of-N parallel attempts or isolated experiments.
 - security-review: Security audit specialist. Performs security-focused code review covering common vulnerability patterns, authentication/authorization issues, and data handling concerns.
 - cursorBlameLearning: Code history analyst. Produces story-style learning reports about how code was built — who changed it, why, what tradeoffs were discussed. Use when the user asks about history, evolution, authorship, or rationale.
@@ -231,7 +237,7 @@ When choosing a model, prefer \`fast\` for quick, straightforward tasks to minim
                             "enum": [
                                     "generalPurpose",
                                     "explore",
-                                    "shell",
+                                    "deepResearch",
                                     "best-of-n-runner"
                             ]
                     },
@@ -295,7 +301,7 @@ Usage notes:
 Available subagent_types and a quick description of what they do:
 - generalPurpose: General-purpose agent for researching complex questions, searching for code, and executing multi-step tasks. Use when searching for a keyword or file and not confident you'll find the match quickly.
 - explore: Fast, readonly agent specialized for exploring codebases. Use this when you need to quickly find files by patterns (eg. "src/components/**/*.tsx"), search code for keywords (eg. "API endpoints"), or answer questions about the codebase (eg. "how do API endpoints work?"). This agent operates in read-only mode and cannot modify files. When calling this agent, specify the desired thoroughness level: "quick" for basic searches, "medium" for moderate exploration, or "very thorough" for comprehensive analysis across multiple locations and naming conventions.
-- shell: Command execution specialist for running bash commands. Use this for git operations, command execution, and other terminal tasks.
+- deepResearch: Investigate difficult problems in depth, verify root causes, and review solution correctness and risks.
 - best-of-n-runner: Run a task in an isolated git worktree. Each best-of-n-runner gets its own branch and working directory. Use for best-of-N parallel attempts or isolated experiments.
 - security-review: Security audit specialist. Performs security-focused code review covering common vulnerability patterns, authentication/authorization issues, and data handling concerns.
 - cursorBlameLearning: Code history analyst. Produces story-style learning reports about how code was built — who changed it, why, what tradeoffs were discussed. Use when the user asks about history, evolution, authorship, or rationale.
@@ -348,7 +354,7 @@ When choosing a model, prefer \`fast\` for quick, straightforward tasks to minim
                             "enum": [
                                     "generalPurpose",
                                     "explore",
-                                    "shell",
+                                    "deepResearch",
                                     "best-of-n-runner",
                                     "security-review",
                                     "cursorBlameLearning"
@@ -385,24 +391,29 @@ export const TaskTool: ToolRegistryEntry = {
         };
     },
     buildExecArgs: (input, callId, options = {}) => {
-        const subagentType = typeof input.subagent_type === 'string'
+        const requestedSubagentType = typeof input.subagent_type === 'string'
             ? input.subagent_type
             : typeof input.subagentType === 'string'
                 ? input.subagentType
                 : 'explore';
-        const configured = resolveConfiguredSubagent(subagentType, input.resume);
+        const configured = resolveConfiguredSubagent(requestedSubagentType, input.resume);
         const modelId = configured?.modelId ?? options.currentModelId ?? '';
         // resume="self" 是官方 Task schema 的 self-fork 语义(见 resume 参数描述):
         // 把当前父对话 fork 成新子 agent。客户端 createOrResumeSubagent 收到 forkAgentId 后
         // deepCloneComposer 复制当前对话历史 —— 而非 resume 一个名为 "self" 的 agent
         // (若误当 resumeAgentId="self",客户端 getComposerHandleById("self") 找不到会报错)。
         const isSelfFork = typeof input.resume === 'string' && input.resume.trim().toLowerCase() === 'self'
+        const isExistingResume = typeof input.resume === 'string' && input.resume.trim() !== '' && !isSelfFork;
+        const originalPrompt = str(input.prompt, str(input.description));
+        const prompt = requestedSubagentType === 'deepResearch' && !isExistingResume
+            ? `${DEEP_RESEARCH_PROMPT}\n\nTask:\n${originalPrompt}`
+            : originalPrompt;
         return {
             toolCallId: callId,
-            subagentType,
+            subagentType: requestedSubagentType === 'deepResearch' ? 'generalPurpose' : requestedSubagentType,
             modelId,
             ...(configured ? { modelParameters: configured.modelParameters } : {}),
-            prompt: input.prompt || input.description || '',
+            prompt,
             // proto3 bool 默认 false — LLM 不传 readonly 时 subagent 可读写(Agent 模式)
             readonly: input.readonly ?? false,
             // self-fork → forkAgentId=当前 conversationId;普通 resume → resumeAgentId

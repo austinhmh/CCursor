@@ -32,7 +32,7 @@ import { registerCloneLineage } from '../../handlers/agent/cloneRegistry'
 import { ModelNotFoundError } from '../../handlers/models/mapper'
 import { makeByokConnectError, makeModelNotFoundError, makeProviderError } from '../../handlers/errors'
 import { ErrorDetails_Error } from '../../gen/aiserver_v1_shared_pb'
-import { closeSession, createEphemeralSession, getOrCreateSession, markSessionClosed, pushSessionMessage, waitForMessage } from '../../handlers/agent/session'
+import { attachSessionTransport, closeSession, createEphemeralSession, getOrCreateSession, markSessionClosed, pushSessionMessage, waitForMessage } from '../../handlers/agent/session'
 import { logger } from '../../logger'
 
 /**
@@ -150,7 +150,7 @@ export default (router: ConnectRouter) => {
     },
 
     /** Server streaming SSE (HTTP/1.1 降级) */
-    async* runSSE(req) {
+    async* runSSE(req, context) {
       const requestId = req.requestId
       if (!requestId) {
         // 缺 requestId 无法关联到 bidi session, 走静默 return 让 SSE 正常结束。
@@ -161,6 +161,7 @@ export default (router: ConnectRouter) => {
 
       logger.info({ requestId }, '[SVC] AgentService/RunSSE started')
       const session = getOrCreateSession(requestId)
+      const detachTransport = attachSessionTransport(session, context.signal)
 
       try {
         const firstMsg = await waitForMessage(session)
@@ -219,7 +220,7 @@ export default (router: ConnectRouter) => {
       }
       catch (error) {
         // 用户中断对话 → stream 已销毁, yield 写入失败 — 正常退出
-        if (isStreamDestroyedError(error)) {
+        if (context.signal.aborted || isStreamDestroyedError(error)) {
           logger.info({ requestId }, '[SVC] RunSSE stream destroyed (client abort)')
           return
         }
@@ -238,6 +239,7 @@ export default (router: ConnectRouter) => {
         throw connErr
       }
       finally {
+        detachTransport()
         closeSession(requestId)
       }
     },

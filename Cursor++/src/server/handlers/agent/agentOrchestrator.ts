@@ -8,6 +8,7 @@ import { warmupBlobsAsync } from './blobStore';
 import { ensureAndMigrateHistoryRoots, ensureResumeTurnBlobs } from './blobTransfer';
 import { logger } from '../../logger';
 import { isAgentRunAbortedError } from './wait';
+import { preparePlanModel } from './planModelContinuity';
 import { mergePromptContext, readPromptSnapshot, type PromptContextDomainName } from './requestContextSnapshot';
 import {
     fetchMcpsPart,
@@ -186,6 +187,7 @@ export async function* handleRunRequest(
             return;
         }
 
+        preparePlanModel(parsed);
         yield* handleConversationRun(parsed, session);
     } catch (error) {
         if (isAgentRunAbortedError(error)) {

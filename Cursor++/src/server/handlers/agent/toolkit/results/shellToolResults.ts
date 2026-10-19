@@ -1,4 +1,4 @@
-import { envelope, num, obj, str, truncate, type ToolResultEnvelope } from './shared';
+import { envelope, num, str, type ToolResultEnvelope } from './shared';
 
 /**
  * Shell 输出截断阈值 — 对齐 cursor-agent-exec 的 `co` 累加器 (main.unminify.js:192898)。
@@ -57,7 +57,7 @@ export function buildShellToolResult(
     }
     if (state.backgrounded) {
         const command = str(input.command);
-        const workingDirectory = str(state.cwd ?? input.workingDirectory ?? input.cwd);
+        const workingDirectory = str(state.cwd) || str(input.working_directory ?? input.workingDirectory ?? input.cwd);
         const combined = `${state.stdout}${state.stderr}`;
         // ShellSuccess 携带 shell_id(9) / pid(13) / ms_to_wait(15?) / background_reason(14)。
         // 这里按 success case 落盘,文本侧(buildShellToolResultText)依 shellId 识别后台态并复刻
@@ -88,7 +88,7 @@ export function buildShellToolResult(
                 case: 'permissionDenied',
                 value: {
                     command: state.permissionDenied.command ?? str(input.command),
-                    workingDirectory: state.permissionDenied.workingDirectory ?? str(input.workingDirectory ?? input.cwd),
+                    workingDirectory: state.permissionDenied.workingDirectory ?? str(input.working_directory ?? input.workingDirectory ?? input.cwd),
                     error: state.permissionDenied.error ?? 'permission denied',
                 },
             },
@@ -96,7 +96,7 @@ export function buildShellToolResult(
     }
 
     const command = str(input.command);
-    const workingDirectory = str(state.cwd ?? input.workingDirectory ?? input.cwd);
+    const workingDirectory = str(state.cwd) || str(input.working_directory ?? input.workingDirectory ?? input.cwd);
     const combined = `${state.stdout}${state.stderr}`;
 
     // 超阈值时 output(interleaved) 置空、改填 head/tail/elided,与官方 co 累加器一致。
@@ -145,7 +145,7 @@ export function normalizeShellToolResult(
     if (resultCaseName === 'success' || resultCaseName === 'failure') {
         return envelope(resultCaseName, {
             command: str(value.command, str(input.command)),
-            workingDirectory: str(value.workingDirectory, str(input.workingDirectory ?? input.cwd)),
+            workingDirectory: str(value.workingDirectory) || str(input.working_directory ?? input.workingDirectory ?? input.cwd),
             output: str(value.output),
             ...(typeof value.stdout === 'string' ? { stdout: value.stdout } : {}),
             ...(typeof value.stderr === 'string' ? { stderr: value.stderr } : {}),
@@ -167,7 +167,7 @@ export function normalizeShellToolResult(
     if (resultCaseName === 'permissionDenied' || resultCaseName === 'spawnError') {
         return envelope(resultCaseName, {
             command: str(value.command, str(input.command)),
-            workingDirectory: str(value.workingDirectory, str(input.workingDirectory ?? input.cwd)),
+            workingDirectory: str(value.workingDirectory) || str(input.working_directory ?? input.workingDirectory ?? input.cwd),
             error: str(value.error, resultCaseName),
         });
     }
@@ -219,22 +219,27 @@ function buildBackgroundedText(value: Record<string, unknown>): string {
 export function buildShellToolResultText(
     resultCaseName: string,
     value: Record<string, unknown>,
-    input: Record<string, unknown>,
+    _input: Record<string, unknown>,
 ): string {
     // 后台态: success case 但携带 shellId(命令已转后台,而非真正完成)。
     if (resultCaseName === 'success' && value.shellId !== undefined) {
         return buildBackgroundedText(value);
     }
     if (resultCaseName === 'success' || resultCaseName === 'failure') {
-        const head = str(value.outputHead);
-        const tail = str(value.outputTail);
-        const elided = num(value.elidedChars);
+        const stdout = str(value.stdout);
+        const stderr = str(value.stderr);
+        const output = str(value.output);
+        const truncation = str(value.outputHead) || str(value.outputTail)
+            ? value
+            : buildOutputTruncation(stdout || stderr ? `${stdout}${stderr}` : output);
+        const head = str(truncation?.outputHead);
+        const tail = str(truncation?.outputTail);
+        const elided = num(truncation?.elidedChars);
 
         // 截断态: 优先用官方 head/tail 表示。朴素的头部截断会丢掉尾部,
         // 而编译/测试类命令的报错通常正在尾部。
         if (head || tail) {
             return [
-                `command: ${str(value.command, str(input.command))}`,
                 `exit_code: ${num(value.exitCode)}`,
                 head ? `output (first ${head.length} chars):\n${head}` : '',
                 elided > 0 ? `... [${elided} chars elided] ...` : '',
@@ -242,16 +247,12 @@ export function buildShellToolResultText(
             ].filter(Boolean).join('\n\n');
         }
 
-        const stdout = str(value.stdout);
-        const stderr = str(value.stderr);
-        const output = str(value.output);
-        return truncate([
-            `command: ${str(value.command, str(input.command))}`,
+        return [
             `exit_code: ${num(value.exitCode)}`,
             stdout ? `stdout:\n${stdout}` : '',
             stderr ? `stderr:\n${stderr}` : '',
             !stdout && !stderr && output ? `output:\n${output}` : '',
-        ].filter(Boolean).join('\n\n'));
+        ].filter(Boolean).join('\n\n');
     }
     if (resultCaseName === 'permissionDenied') {
         return `Shell permission denied: ${str(value.error, 'permission denied')}`;

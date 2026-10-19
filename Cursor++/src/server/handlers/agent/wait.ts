@@ -27,6 +27,10 @@ export function isAgentRunAbortedError(error: unknown): error is AgentRunAborted
  * round 边界。中断粒度因此收敛到单个事件而非整轮。
  */
 export function throwIfSessionCancelled(session: AgentSession): void {
+    if (session.transportError !== undefined)
+        throw session.transportError;
+    if (session.transportSignal?.aborted)
+        throw new AgentRunAbortedError('Agent transport was aborted');
     if (session.cancelledReason === undefined)
         return;
     throw new AgentRunAbortedError(`client cancelled the run: ${session.cancelledReason}`);

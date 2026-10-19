@@ -46,10 +46,10 @@ export type LLMStreamEvent
 
 /** Token 用量 */
 export interface LLMUsage {
-  inputTokens: number
+  inputTokens: number // Complete prompt tokens, including cache reads and writes.
   outputTokens: number
-  cacheReadTokens?: number
-  cacheWriteTokens?: number
+  cacheReadTokens?: number // Cached subset of inputTokens; do not add it again.
+  cacheWriteTokens?: number // Newly cached subset of inputTokens; do not add it again.
 }
 
 /** 统一的 streaming 请求参数 */
