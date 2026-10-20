@@ -1,0 +1,22 @@
+Cursor++/src/server/tests/planModelContinuity.test.ts
+  s_62ff05db01845b::t_d8692e6016585a 2,19-22,24-32,34-35,37-43,45-47,50-54,56-61,63-66
+Cursor++/src/server/handlers/agent/planModelContinuity.ts
+  s_62ff05db01845b::t_fa91bc81f58df7 8,10-14,17-20,25-27,31,34-40,44
+  s_62ff05db01845b::t_453007d2fa21ca 32
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b3fea1dcfe8491392bc32ae95ad1a102696afb33",
+  "prompts": {},
+  "sessions": {
+    "s_62ff05db01845b": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "50a288c9-82df-45e1-b612-0dbe3a909521",
+        "model": "model-ihmgxy"
+      },
+      "human_author": "mi <mi@miMacBook-Pro.local>"
+    }
+  }
+}
