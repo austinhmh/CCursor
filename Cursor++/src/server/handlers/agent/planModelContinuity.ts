@@ -4,65 +4,42 @@ import { logger } from '../../logger'
 
 type ModelSnapshot = NonNullable<ParsedRunRequest['requestedModelSnapshot']>
 
-interface PlanModelState {
-  snapshot: ModelSnapshot
-  phase: 'agent' | 'plan' | 'returning'
-}
-
 const MAX_CONVERSATIONS = 128
-const conversationModels = new Map<string, PlanModelState>()
+const latestComposerModels = new Map<string, ModelSnapshot>()
 
-function rememberModel(conversationId: string, state: PlanModelState): void {
-  conversationModels.delete(conversationId)
-  conversationModels.set(conversationId, state)
-  if (conversationModels.size > MAX_CONVERSATIONS)
-    conversationModels.delete(conversationModels.keys().next().value!)
+function rememberComposerModel(conversationId: string, snapshot: ModelSnapshot): void {
+  latestComposerModels.delete(conversationId)
+  latestComposerModels.set(conversationId, structuredClone(snapshot))
+  if (latestComposerModels.size > MAX_CONVERSATIONS)
+    latestComposerModels.delete(latestComposerModels.keys().next().value!)
 }
 
+/**
+ * Plan 的 Build 请求携带的是 plan 创建时记录的模型，而不是用户当前在输入框选中的模型。
+ * 普通请求一律尊重客户端选择并记为"当前模型"；Build 时改用该会话最近一次的当前模型。
+ */
 export function preparePlanModel(parsed: ParsedRunRequest): void {
   if (!parsed.conversationId || parsed.isSubagent || parsed.isSummarize || parsed.isBackgroundTaskCompletion)
     return
 
-  const state = conversationModels.get(parsed.conversationId)
-  const isPlan = parsed.mode === 'AGENT_MODE_PLAN'
-  if (state?.phase === 'plan' && (isPlan || parsed.isExecutePlan)) {
-    applyRequestedModelSnapshot(parsed, state.snapshot)
-    if (parsed.isExecutePlan)
-      rememberModel(parsed.conversationId, { ...state, phase: 'returning' })
-    logger.info({ conversationId: parsed.conversationId, modelId: parsed.modelId }, '[PLAN_MODEL] preserved plan model')
+  if (!parsed.isExecutePlan) {
+    if (parsed.requestedModelSnapshot)
+      rememberComposerModel(parsed.conversationId, parsed.requestedModelSnapshot)
     return
   }
-  if (state?.phase === 'returning' && !isPlan) {
-    applyRequestedModelSnapshot(parsed, state.snapshot)
-    if (!parsed.isExecutePlan)
-      conversationModels.delete(parsed.conversationId)
-    return
-  }
-  if (isPlan && state?.phase === 'agent') {
-    applyRequestedModelSnapshot(parsed, state.snapshot)
-    rememberModel(parsed.conversationId, { ...state, phase: 'plan' })
-    return
-  }
-  if (parsed.requestedModelSnapshot)
-    rememberModel(parsed.conversationId, { snapshot: structuredClone(parsed.requestedModelSnapshot), phase: isPlan ? 'plan' : 'agent' })
-}
 
-export function recordPlanModeChange(parsed: ParsedRunRequest, mode: string): void {
-  if (parsed.isSubagent || !parsed.conversationId)
+  const composerModel = latestComposerModels.get(parsed.conversationId)
+  if (!composerModel)
     return
-  if (mode === 'AGENT_MODE_AGENT') {
-    const state = conversationModels.get(parsed.conversationId)
-    if (state?.phase === 'plan')
-      rememberModel(parsed.conversationId, { ...state, phase: 'returning' })
-    return
-  }
-  if (mode !== 'AGENT_MODE_PLAN')
-    return
-  const snapshot = parsed.requestedModelSnapshot ?? conversationModels.get(parsed.conversationId)?.snapshot
-  if (snapshot)
-    rememberModel(parsed.conversationId, { snapshot: structuredClone(snapshot), phase: 'plan' })
+  const planRecordedModelId = parsed.modelId
+  applyRequestedModelSnapshot(parsed, composerModel)
+  logger.info({
+    conversationId: parsed.conversationId,
+    planRecordedModelId,
+    modelId: parsed.modelId,
+  }, '[PLAN_MODEL] build uses current composer model')
 }
 
 export function resetPlanModelContinuityForTests(): void {
-  conversationModels.clear()
+  latestComposerModels.clear()
 }
