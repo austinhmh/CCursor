@@ -1,0 +1,167 @@
+Cursor++/src/server/handlers/agent/compactionRuntime.ts
+  s_62ff05db01845b::t_dd4da4b5d67c8f 144-146
+  s_62ff05db01845b::t_eb0674b7a857b2 6-7
+  s_62ff05db01845b::t_4e4ff949fd8bda 79
+  s_62ff05db01845b::t_a51440a21cf97a 158-160
+  s_62ff05db01845b::t_9937c7e3ac18df 196-197
+  s_62ff05db01845b::t_a8c14cb7f6898c 98-99
+Cursor++/src/server/tests/localConversationHistory.e2e.test.ts
+  s_62ff05db01845b::t_97e6f1c64c4590 40
+  s_62ff05db01845b::t_439b5ac48d949b 406
+Cursor++/src/server/services/core/AgentService.ts
+  s_62ff05db01845b::t_f3bada939b4ce4 113,117-118,121,124-125,132-138
+  s_62ff05db01845b::t_7a09a4cdfa9404 39,42,44-45,48,61-66,76-79,81-92,94-112,114-116,119-120,122-123,126-131,139-154
+  s_62ff05db01845b::t_7409742bd8c37a 49,56-60
+  s_62ff05db01845b::t_ff26596b7e92f8 242
+  s_62ff05db01845b::t_b34b7df083245d 25-26,29,32
+  s_62ff05db01845b::t_1a17d9eed66202 93
+  s_62ff05db01845b::t_4e129940cbfea3 31
+  s_62ff05db01845b::t_2dd6ac5d9ae3b0 334
+  s_62ff05db01845b::t_f8215f0fd3f938 43,46-47,50-55
+  s_62ff05db01845b::t_f2935e40a3ce0b 67-75,80
+  s_62ff05db01845b::t_bcb7d71ec285e6 281
+  s_62ff05db01845b::t_9ef83221fc305d 155
+Cursor++/src/server/handlers/agent/planModelContinuity.ts
+  s_62ff05db01845b::t_4a334212edf7cb 43-48
+Cursor++/src/server/tests/anthropicUsage.test.ts
+  s_62ff05db01845b::t_6213fa891bbc83 11,52-56
+Cursor++/src/server/tests/asyncAskQuestion.test.ts
+  s_62ff05db01845b::t_c43a0f517cbcc9 45-49
+  s_62ff05db01845b::t_0ecae3ba4065b4 1-44
+Cursor++/src/server/handlers/models/byokModelBuilder.ts
+  s_62ff05db01845b::t_4410a8dc108697 171-179
+  s_62ff05db01845b::t_192778b6f0c556 252-254
+  s_62ff05db01845b::t_bbe323f97f5e33 304-307
+Cursor++/src/server/handlers/agent/agentOrchestrator.ts
+  s_62ff05db01845b::t_aba1425521a2ad 188-197
+  s_62ff05db01845b::t_b1e9b8f0c6686f 11-12
+installer/src/patch-idle-killer.js
+  s_62ff05db01845b::t_0df673ed5306f4 1-45
+Cursor++/src/server/tests/subagentSettings.test.ts
+  s_62ff05db01845b::t_7597af859adaa8 30,32-34
+Cursor++/src/server/handlers/agent/session.ts
+  s_62ff05db01845b::t_78ba09ef8d69a0 250-255,257-259,261-267
+  s_62ff05db01845b::t_50220d6d7ee67e 292-299
+  s_62ff05db01845b::t_edcb49bc0de4fa 256
+  s_62ff05db01845b::t_484817f6e605fb 360
+  s_62ff05db01845b::t_d9e89a7502e5d1 387-388
+  s_62ff05db01845b::t_57401b8a246664 224-228
+Cursor++/src/server/handlers/llm/promptCacheExpiry.ts
+  s_62ff05db01845b::t_57e0705494d067 1,3-6,9-11,13-18,20,24-25,33-34,36-39,48-49,51-52,55-62,64-65
+  s_62ff05db01845b::t_90036cfc17122e 2,7,12,19,21-23,26-32,35,40-47,50,53-54,63
+  s_62ff05db01845b::t_f012c274be43ad 8
+Cursor++/src/server/tests/compactionCancellation.test.ts
+  s_62ff05db01845b::t_2ae6abd117c88e 1-64
+installer/src/patch-inject.js
+  s_62ff05db01845b::t_5c030fb229551f 179-181
+  s_62ff05db01845b::t_2029491f1e8523 173,176-178,182-186
+  s_62ff05db01845b::t_14788f8a3800ab 174-175,187-188
+  s_62ff05db01845b::t_6ec4a0cda926a7 666-700
+Cursor++/src/server/index.ts
+  s_62ff05db01845b::t_bc280c6d63e1f2 16
+  s_62ff05db01845b::t_1078177021c850 159
+  s_62ff05db01845b::t_04849d3a4b838e 297-299
+  s_62ff05db01845b::t_7356022af2054e 1
+  s_62ff05db01845b::t_0c3b528951fa9b 155-158,160-171
+Cursor++/src/server/handlers/agent/stream.ts
+  s_62ff05db01845b::t_2eaac595d947b9 708-725
+  s_62ff05db01845b::t_fb013aec0fb809 707
+Cursor++/src/server/handlers/agent/summarizeRuntime.ts
+  s_62ff05db01845b::t_7fa20019e10fe4 14
+  s_62ff05db01845b::t_4032cf588ae792 63-79
+  s_62ff05db01845b::t_685b56d4db19a8 152
+  s_62ff05db01845b::t_804fa4460a3df0 159,162-174
+  s_62ff05db01845b::t_831c70598e1f75 15
+  s_62ff05db01845b::t_9757aa61ae69b5 160-161
+  s_62ff05db01845b::t_9db826e2446e9e 175-182
+Cursor++/src/server/tests/liveAgentPromptCache.e2e.test.ts
+  s_62ff05db01845b::t_3190c79a95c148 59
+  s_62ff05db01845b::t_17444889cabca2 262
+Cursor++/src/server/data/defaults.ts
+  s_62ff05db01845b::t_610877155d6911 205-206
+Cursor++/src/server/handlers/llm/providerRuntime.ts
+  s_62ff05db01845b::t_281607429c46bc 347
+  s_62ff05db01845b::t_5f7dcb17b446dc 228
+  s_62ff05db01845b::t_cbfad5f6e040c9 292
+  s_62ff05db01845b::t_841eefbe96cd11 57
+  s_62ff05db01845b::t_f3bd5fc16bf726 324
+  s_62ff05db01845b::t_f06d6d12024727 345
+Cursor++/src/server/handlers/agent/protocol/types.ts
+  s_62ff05db01845b::t_2f9deb038f3541 394-395
+Cursor++/src/server/handlers/llm/anthropic.ts
+  s_62ff05db01845b::t_dc1b0ba2c27d6b 40
+  s_62ff05db01845b::t_d529b4df60e9a7 225
+  s_62ff05db01845b::t_4bc8a3ca9353a0 135-137,139-140,142-145,149-165
+  s_62ff05db01845b::t_14087620db8207 211-216,222,229,232
+  s_62ff05db01845b::t_f791db0aa5cf4e 19
+  s_62ff05db01845b::t_df1f5fe6fb7325 27
+  s_62ff05db01845b::t_3160328354a17c 82
+  s_62ff05db01845b::t_76814462292692 32
+  s_62ff05db01845b::t_8a585551cd08b0 134
+Cursor++/src/server/tests/promptCacheExpiry.test.ts
+  s_62ff05db01845b::t_1f2374a2463ef3 1,3-5,19,24,26
+  s_62ff05db01845b::t_5166c3758f37b1 2,6-18,20-23,25
+Cursor++/src/server/tests/anthropicToolInputStream.test.ts
+  s_62ff05db01845b::t_c2769f993b23ee 1-65
+Cursor++/src/ui/components/model-card.tsx
+  s_62ff05db01845b::t_ce13ed8ede130d 421-434
+installer/src/install.js
+  s_62ff05db01845b::t_7cf8d6b03c0302 8,20,62-63,83,85
+  s_62ff05db01845b::t_da47165d2c0c80 19
+  s_62ff05db01845b::t_01843db5e568f3 61
+Cursor++/src/server/tests/requestContextTransport.e2e.test.ts
+  s_62ff05db01845b::t_95d21b18f5633f 494-497
+  s_62ff05db01845b::t_4716698f7ae606 866
+  s_62ff05db01845b::t_c58ff9f117b508 118-148
+  s_62ff05db01845b::t_b21fd7233845ca 32,38
+  s_62ff05db01845b::t_8777238a306961 219,229
+  s_62ff05db01845b::t_2cc4e10aa7203e 77
+  s_62ff05db01845b::t_f5ea72e13daa71 855-865,867-892
+  s_62ff05db01845b::t_52fa33bd24bbd9 519-547
+  s_62ff05db01845b::t_7ef32505fa2bb7 1235-1238,1240-1253,1255-1261,1264-1265,1310
+  s_62ff05db01845b::t_40dd25c15afbe5 1254,1262-1263,1266-1267,1294-1309
+  s_62ff05db01845b::t_ebe0480de4267a 306-374
+  s_62ff05db01845b::t_7ae8675ae2350a 1268-1293
+  s_62ff05db01845b::t_9fa92edfc76da7 726-731
+  s_62ff05db01845b::t_606da2a738ed08 703
+  s_62ff05db01845b::t_b3555df5fff5f8 53
+  s_62ff05db01845b::t_cf828f54d7ec84 831-832,835-837,841-854
+  s_62ff05db01845b::t_5c0e08195f4107 1114-1145
+  s_62ff05db01845b::t_42161d3b6e3238 1239
+  s_62ff05db01845b::t_0d490c3c12f8a2 833-834,838-840
+Cursor++/src/server/tests/bidiAppendOrdering.test.ts
+  s_62ff05db01845b::t_67033c7a450b94 192,194,196,198,202-234
+Cursor++/src/server/handlers/agent/protocol/parseRunRequest.ts
+  s_62ff05db01845b::t_e1ff04fd136476 807
+  s_62ff05db01845b::t_379203ad9bd7c8 52
+  s_62ff05db01845b::t_2f87f54eb6ce06 102-111,115-129
+  s_62ff05db01845b::t_0690bb88c4f9ed 848
+  s_62ff05db01845b::t_9768275013400e 32
+  s_62ff05db01845b::t_9616a019a99cfb 112-114
+  s_62ff05db01845b::t_64fc51af8da475 831
+Cursor++/src/server/handlers/llm/types.ts
+  s_62ff05db01845b::t_bfd156568b3c8f 80-81
+  s_62ff05db01845b::t_513685b9fca349 78-79
+Cursor++/src/server/handlers/agent/conversationRuntime.ts
+  s_62ff05db01845b::t_bd01d3d6b85344 1055-1064
+  s_62ff05db01845b::t_c915441daa8732 558
+  s_62ff05db01845b::t_edd799813b5b0b 1304
+  s_62ff05db01845b::t_d9b876259b1d30 938
+  s_62ff05db01845b::t_364532df1abd91 593
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4b4d04f6d5fb601d69e4a63d62e74665c95b925a",
+  "prompts": {},
+  "sessions": {
+    "s_62ff05db01845b": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "50a288c9-82df-45e1-b612-0dbe3a909521",
+        "model": "model-syr9n5"
+      },
+      "human_author": "mi <mi@miMacBook-Pro.local>"
+    }
+  }
+}
