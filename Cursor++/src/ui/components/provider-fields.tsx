@@ -7,11 +7,6 @@ const PROVIDER_TYPES = [
   { value: 'gemini', label: 'gemini' },
 ]
 
-const PROMPT_CACHE_TTLS = [
-  { value: '5m', label: '5m (default)' },
-  { value: '1h', label: '1h' },
-]
-
 const AUTH_KINDS = [
   { value: 'apiKey', label: 'API Key' },
   { value: 'token', label: 'Bearer Token' },
@@ -102,14 +97,6 @@ export function ProviderFields() {
           x-effect="if(document.activeElement !== $el) $el.value = $store.app.getDraft(p.id).proxyUrl || ''"
           x-on:input="$store.app.updateField(p.id, 'proxyUrl', $event.target.value)"
           placeholder="http://127.0.0.1:8080"
-        />
-      </div>
-      <div class="field" x-show="$store.app.getDraft(p.id).type === 'anthropic'">
-        <label>Prompt Cache TTL</label>
-        <CustomSelect
-          valueExpr="$store.app.getDraft(p.id).promptCacheTtl || '5m'"
-          changeExpr="$store.app.updateField(p.id, 'promptCacheTtl', $value)"
-          options={PROMPT_CACHE_TTLS}
         />
       </div>
       <div class="field">

@@ -22,18 +22,136 @@
  * 突然结束, 没有 banner。这里的修复是此功能的必要前置。
  */
 import type { ConnectRouter } from '@connectrpc/connect'
+import type { AgentServerMessage, ConversationStateStructure } from '../../gen/agent_v1_pb'
+import type { AgentSession } from '../../handlers/agent/session'
 import { toJson } from '@bufbuild/protobuf'
 import { ConnectError } from '@connectrpc/connect'
-import { AgentClientMessageSchema, AgentService } from '../../gen/agent_v1_pb'
+import { AgentClientMessageSchema, AgentService, ConversationStateStructureSchema } from '../../gen/agent_v1_pb'
 import { handleRunRequest } from '../../handlers/agent/agentOrchestrator'
+import { getLatestComposerModel } from '../../handlers/agent/planModelContinuity'
+import { userMessageAppended } from '../../handlers/agent/stream'
 import { blobIdFromWireBytes } from '../../handlers/agent/blob'
 import { cacheBlob } from '../../handlers/agent/blobStore'
 import { registerCloneLineage } from '../../handlers/agent/cloneRegistry'
 import { ModelNotFoundError } from '../../handlers/models/mapper'
 import { makeByokConnectError, makeModelNotFoundError, makeProviderError } from '../../handlers/errors'
 import { ErrorDetails_Error } from '../../gen/aiserver_v1_shared_pb'
-import { attachSessionTransport, closeSession, createEphemeralSession, getOrCreateSession, markSessionClosed, pushSessionMessage, waitForMessage } from '../../handlers/agent/session'
+import { attachSessionTransport, closeSession, createEphemeralSession, getOrCreateSession, markSessionClosed, pushSessionMessage, waitForMessage, waitForMessageMatching } from '../../handlers/agent/session'
 import { logger } from '../../logger'
+
+/**
+ * 客户端处理 turnEnded 时若队列非空 (且 statsig agent_queued_prompt_new_request_id 关闭),
+ * 会把队首消息作为 userMessageAction 写进**当前这条流**,而不是新开请求。流若已关闭,
+ * 客户端报 "not accepting actions",消息已从队列移除却从未发出。
+ * 所以发过 turnEnded 的一轮结束后保留一个短窗口接收这条续发消息。summarize 等不发
+ * turnEnded 的请求不会触发续发 —— 客户端等流结束后用同一 requestId 重开一条流发送。
+ */
+let queuedFollowUpGraceMs = 3_000
+
+/**
+ * 客户端等子代理的流结束才把结果交回父会话,等待窗口会让每个子代理都多耗一个窗口;
+ * 子代理里只有 side chat 由用户直接对话,可能排着消息。
+ */
+const USER_FACING_SUBAGENT_TYPE = 'side-chat'
+
+/** 测试客户端会读到流关闭为止,不设为 0 每轮都要多等一个窗口 */
+export function setQueuedFollowUpGraceForTests(milliseconds: number): void {
+  queuedFollowUpGraceMs = milliseconds
+}
+
+function isQueuedUserMessage(message: Record<string, unknown>): boolean {
+  const conversationAction = message.conversationAction as Record<string, unknown> | undefined
+  return conversationAction !== undefined && 'userMessageAction' in conversationAction
+}
+
+function mayReceiveQueuedFollowUp(runMessage: Record<string, unknown>): boolean {
+  const subagentTypeName = (runMessage.runRequest as Record<string, unknown> | undefined)?.subagentTypeName
+  return typeof subagentTypeName !== 'string' || subagentTypeName === '' || subagentTypeName === USER_FACING_SUBAGENT_TYPE
+}
+
+/**
+ * 续发消息只带 userMessage: 历史取本轮最后的 checkpoint, requestContext 沿用上一轮。
+ * 模型取输入框当前选中的模型 —— 上一轮若是 Build, 它携带的是 plan 记录时的模型。
+ */
+function buildFollowUpRunMessage(
+  previousRunMessage: Record<string, unknown>,
+  followUpMessage: Record<string, unknown>,
+  conversationStateJson: Record<string, unknown>,
+  composerModel: ReturnType<typeof getLatestComposerModel>,
+): Record<string, unknown> {
+  const previousRunRequest = previousRunMessage.runRequest as Record<string, unknown>
+  const previousAction = (previousRunRequest.action ?? {}) as Record<string, unknown>
+  const previousActionBody = (previousAction.userMessageAction
+    ?? previousAction.resumeAction
+    ?? previousAction.executePlanAction) as Record<string, unknown> | undefined
+  const followUpAction = followUpMessage.conversationAction as Record<string, unknown>
+  const followUpUserAction = followUpAction.userMessageAction as Record<string, unknown>
+  const requestContextParts = followUpAction.requestContextParts ?? previousAction.requestContextParts
+  return {
+    runRequest: {
+      ...previousRunRequest,
+      ...(composerModel ? { requestedModel: composerModel } : {}),
+      conversationState: conversationStateJson,
+      action: {
+        userMessageAction: {
+          ...followUpUserAction,
+          requestContext: followUpUserAction.requestContext ?? previousActionBody?.requestContext,
+        },
+        ...(requestContextParts ? { requestContextParts } : {}),
+      },
+    },
+  }
+}
+
+async function* runWithQueuedFollowUps(
+  firstRunMessage: Record<string, unknown>,
+  session: AgentSession,
+): AsyncGenerator<AgentServerMessage> {
+  let runMessage = firstRunMessage
+  while (true) {
+    let latestConversationState: ConversationStateStructure | undefined
+    let turnEnded = false
+    for await (const frame of handleRunRequest(runMessage, session)) {
+      if (frame.message.case === 'conversationCheckpointUpdate')
+        latestConversationState = frame.message.value
+      else if (frame.message.case === 'interactionUpdate' && frame.message.value.message.case === 'turnEnded')
+        turnEnded = true
+      yield frame
+    }
+    if (!turnEnded || !latestConversationState || !mayReceiveQueuedFollowUp(runMessage))
+      return
+
+    // 窗口内没有续发是常态,超时不记 warning
+    const followUpMessage = await waitForMessageMatching(session, isQueuedUserMessage, queuedFollowUpGraceMs, { warnOnTimeout: false })
+    if (!followUpMessage)
+      return
+    // 剩余消息都是上一轮的 kv/exec 回包;新一轮的 blob/exec 编号从 1 重新开始,留着会被错配
+    session.messages.length = 0
+
+    const conversationStateJson = toJson(ConversationStateStructureSchema, latestConversationState) as Record<string, unknown>
+    const conversationId = (runMessage.runRequest as Record<string, unknown>).conversationId
+    runMessage = buildFollowUpRunMessage(
+      runMessage,
+      followUpMessage,
+      conversationStateJson,
+      typeof conversationId === 'string' ? getLatestComposerModel(conversationId) : undefined,
+    )
+    const followUpUserMessage = ((followUpMessage.conversationAction as Record<string, unknown>)
+      .userMessageAction as Record<string, unknown>).userMessage as Record<string, unknown> | undefined
+    const followUpText = typeof followUpUserMessage?.text === 'string' ? followUpUserMessage.text : ''
+    const followUpMessageId = typeof followUpUserMessage?.messageId === 'string' ? followUpUserMessage.messageId : undefined
+    logger.info({ requestId: session.requestId, messageId: followUpMessageId, textLen: followUpText.length }, '[SVC] queued message continued on the same stream')
+    // 客户端靠 userMessageAppended 把消息标记为已处理,并给该气泡记下回退用的 conversationState
+    if (followUpMessageId) {
+      yield userMessageAppended({
+        text: followUpText,
+        messageId: followUpMessageId,
+        mode: (typeof followUpUserMessage?.mode === 'string' ? followUpUserMessage.mode : undefined)
+          ?? (typeof conversationStateJson.mode === 'string' ? conversationStateJson.mode : 'AGENT_MODE_AGENT'),
+      })
+    }
+  }
+}
 
 /**
  * 统一错误归一化: 任何下游冒上来的 error 都要转换成带 ErrorDetails 的 ConnectError,
@@ -121,7 +239,7 @@ export default (router: ConnectRouter) => {
       })()
 
       try {
-        for await (const frame of handleRunRequest(firstMsg, session)) {
+        for await (const frame of runWithQueuedFollowUps(firstMsg, session)) {
           yield frame
         }
       }
@@ -160,7 +278,7 @@ export default (router: ConnectRouter) => {
       }
 
       logger.info({ requestId }, '[SVC] AgentService/RunSSE started')
-      const session = getOrCreateSession(requestId)
+      const session = getOrCreateSession(requestId, { renewFinished: true })
       const detachTransport = attachSessionTransport(session, context.signal)
 
       try {
@@ -213,7 +331,7 @@ export default (router: ConnectRouter) => {
               logger.info({ requestId, textLen: queuedUserText.length }, '[SVC] injected queued userText into resumeAction → userMessageAction')
             }
           }
-          for await (const frame of handleRunRequest(actualFirstMsg, session)) {
+          for await (const frame of runWithQueuedFollowUps(actualFirstMsg, session)) {
             yield frame
           }
         }

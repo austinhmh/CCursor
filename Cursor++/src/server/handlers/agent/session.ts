@@ -221,7 +221,11 @@ export function attachSessionTransport(session: AgentSession, signal: AbortSigna
     signal.addEventListener('abort', onAbort, { once: true });
     if (signal.aborted)
         onAbort();
-    return () => signal.removeEventListener('abort', onAbort);
+    return () => {
+        signal.removeEventListener('abort', onAbort);
+        if (session.transportSignal === signal)
+            session.transportSignal = undefined;
+    };
 }
 
 function expireSessionLater(session: AgentSession): void {
@@ -243,8 +247,24 @@ function rejectSession(session: AgentSession, error: ConnectError): never {
     throw error;
 }
 
-export function getOrCreateSession(requestId: string): AgentSession {
+/**
+ * 客户端在一轮结束后会复用同一个 requestId 重新打开 Run 流(排队消息 / summarize 后的续发),
+ * 新流的 appendSeqno 从 0 重新计数。已结束(closed)且没有活跃消费者的旧 session 必须让位给新流,
+ * 否则新流会被拒绝,排队的消息就再也发不出去。
+ */
+function isFinishedSession(session: AgentSession): boolean {
+    return session.closed && session.transportError === undefined && session.transportSignal === undefined;
+}
+
+export function getOrCreateSession(requestId: string, options: { renewFinished?: boolean } = {}): AgentSession {
     let session = sessions.get(requestId);
+    if (session && options.renewFinished && isFinishedSession(session)) {
+        if (session.expirationTimer)
+            clearTimeout(session.expirationTimer);
+        sessions.delete(requestId);
+        logger.info({ requestId }, '[SESSION] renewed finished session for a reused request ID');
+        session = undefined;
+    }
     if (!session) {
         // 复用 createEphemeralSession —— 两处各自写字面量时,新增字段容易只补一处
         session = createEphemeralSession(requestId);
@@ -269,8 +289,14 @@ export function appendMessage(requestId: string, data: string, appendSeqno: bigi
     if (!bytes?.length)
         throw new ConnectError('BidiAppend requires data or data_binary', Code.InvalidArgument);
 
-    const session = getOrCreateSession(requestId);
-    if (session.closed || session.cancelledReason !== undefined)
+    const session = getOrCreateSession(requestId, { renewFinished: appendSeqno === 0n });
+    if (session.closed) {
+        // 已结束的流收到的迟到写入(例如 turnEnded 后才发出的排队消息)直接丢弃:
+        // 客户端会用同一 requestId 开新流重发,对旧流返回错误只会让它把整条流判为失败。
+        logger.debug({ requestId, appendSeqno: String(appendSeqno) }, '[SESSION] dropping append for a finished stream');
+        return;
+    }
+    if (session.cancelledReason !== undefined)
         throw new ConnectError('BidiAppend session is closed; use a new request ID', Code.FailedPrecondition);
     // Adapted from upstream PR #23: retry identity is the original sequence.
     const sequence = session.appendSequence ??= { nextSequence: 0n, pending: new Map(), pendingBytes: 0 };
@@ -331,6 +357,7 @@ export async function waitForMessageMatching(
     session: AgentSession,
     predicate: (msg: Record<string, unknown>) => boolean,
     timeoutMs: number | null = 30_000,
+    options: { warnOnTimeout?: boolean } = {},
 ): Promise<Record<string, unknown> | null> {
     if (session.transportError !== undefined)
         throw session.transportError;
@@ -357,7 +384,8 @@ export async function waitForMessageMatching(
             if (resolved)
                 return;
             cleanup();
-            logger.warn({ requestId: session.requestId, timeoutMs }, '[SESSION] waitForMessage timeout');
+            if (options.warnOnTimeout !== false)
+                logger.warn({ requestId: session.requestId, timeoutMs }, '[SESSION] waitForMessage timeout');
             resolve(null);
         }, timeoutMs);
 

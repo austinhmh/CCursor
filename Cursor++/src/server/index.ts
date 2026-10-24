@@ -1,3 +1,4 @@
+import type { PromptCacheExpiry } from './handlers/llm/promptCacheExpiry'
 import type { LogEntry, LogLevel } from './logger'
 import type { RuntimeConfigInit } from './runtime-config'
 import { fastifyConnectPlugin } from '@connectrpc/connect-fastify'
@@ -12,6 +13,7 @@ import { getBuildIdentityStatus } from './buildIdentity'
 import { ensureProvidersFile } from './config/providersStore'
 import { ensureRoutesFile, loadRoutes, toggleByokMode } from './config/routesStore'
 import { closeAgentDatabase, initDatabase } from './database/sqlite'
+import { listUnexpiredPromptCacheExpiries, onPromptCacheRefresh } from './handlers/llm/promptCacheExpiry'
 import { enterWindowContext, logger, setLogBroadcast, setLogPush, setLogSubscriberCheck } from './logger'
 import { initRuntimeConfig } from './runtime-config'
 import routes from './services'
@@ -150,6 +152,23 @@ export function pushRoutesUpdate(restPaths: string[]): void {
   logger.info({ connections: sent, restPaths: restPaths.length }, '[SRV] routes update pushed')
 }
 
+function formatPromptCacheEvent(expiry: PromptCacheExpiry): string {
+  return `event: cache\ndata: ${JSON.stringify(expiry)}\n\n`
+}
+
+// 输入框倒计时由 renderer 按输入框所在会话的 id 自行挑选，所以广播给所有窗口
+onPromptCacheRefresh((expiry) => {
+  const data = formatPromptCacheEvent(expiry)
+  for (const reply of refreshEventStreams) {
+    try {
+      reply.raw.write(data)
+    }
+    catch {
+      refreshEventStreams.delete(reply)
+    }
+  }
+})
+
 export interface StartServerOptions extends RuntimeConfigInit {}
 
 export async function startServer(opts: StartServerOptions): Promise<{ host: string, port: number }> {
@@ -275,6 +294,9 @@ export async function startServer(opts: StartServerOptions): Promise<{ host: str
     // 需要 server 就绪后推送完整列表才能拦截 BYOK 路径
     const currentRestPaths = loadRoutes().redirect.filter((r: string) => r.startsWith('REST:')).map((r: string) => r.slice(5))
     reply.raw.write(`event: routes\ndata: ${JSON.stringify(currentRestPaths)}\n\n`)
+    // 窗口重载后立即恢复各会话的倒计时，不必等下一次请求
+    for (const expiry of listUnexpiredPromptCacheExpiries())
+      reply.raw.write(formatPromptCacheEvent(expiry))
     reply.hijack()
 
     req.raw.on('close', () => {

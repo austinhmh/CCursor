@@ -555,6 +555,7 @@ async function* performInlineAutoSummarize(params: {
   readPaths: string[]
   clientSupportsDynamicProfile: boolean
   allocateBlobId: () => number
+  session: AgentSession | null
 }): AsyncGenerator<AgentServerMessage, TextCompactionResult | null> {
   const historyEntries = hydrateHistoryEntries(params.allBlobIds)
   if (historyEntries.length !== params.allBlobIds.length)
@@ -589,6 +590,7 @@ async function* performInlineAutoSummarize(params: {
     readPaths: params.readPaths,
     clientSupportsDynamicProfile: params.clientSupportsDynamicProfile,
     allocateBlobId: params.allocateBlobId,
+    session: params.session,
   })
   yield summaryCompleted(result ? 'Chat context summarized.' : 'Compaction skipped because it produced no token reduction.')
   return result
@@ -933,6 +935,7 @@ export async function* handleConversationRun(
         },
         isSubagent: parsed.isSubagent,
         fastOverride: parsed.clientFast,
+        promptCacheTtl: parsed.clientPromptCacheTtl,
         disabledTools: disabledToolsForRun.size > 0 ? disabledToolsForRun : undefined,
         contextTokenLimitOverride: contextTokenLimit,
         builtinToolsOverride: runtimeBuiltinTools,
@@ -1049,7 +1052,16 @@ export async function* handleConversationRun(
               // 权威参数: done 事件携带的完整 arguments > delta 累积
               const rawArgs = event.arguments ?? current.input ?? ''
               let input: Record<string, unknown> = {}
-              try { input = JSON.parse(rawArgs) } catch {}
+              try { input = JSON.parse(rawArgs) }
+              catch {
+                // 模型常把正则、代码里的反斜杠原样写进 JSON 字符串 (如 \d、\( ), 这类非法转义按原意补成 \\ 再解析一次;
+                // 仍然解析不了的保持原样, 以空参数交给工具
+                try {
+                  input = JSON.parse(rawArgs.replace(/\\(?:["\\/bfnrt]|u[\dA-Fa-f]{4})|\\/g, escapeSequence => escapeSequence.length > 1 ? escapeSequence : '\\\\'))
+                  logger.warn({ callId: event.id, tool: current.name }, '[AGENT] repaired invalid escapes in tool arguments')
+                }
+                catch {}
+              }
               if (EDIT_TOOL_NAMES.has(current.name)) {
                 logger.debug({
                   callId: event.id,
@@ -1289,6 +1301,7 @@ export async function* handleConversationRun(
           readPaths: [...readContext.readPaths],
           clientSupportsDynamicProfile,
           allocateBlobId: () => ++blobCounter,
+          session,
         })
 
         if (compactionResult) {

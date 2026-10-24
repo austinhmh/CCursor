@@ -8,7 +8,7 @@ const { createMessageStream } = vi.hoisted(() => ({ createMessageStream: vi.fn()
 
 vi.mock('@anthropic-ai/sdk', () => ({
   default: class {
-    messages = { stream: createMessageStream }
+    messages = { create: createMessageStream }
     beta = { messages: this.messages }
   },
 }))
@@ -49,9 +49,11 @@ const usageCases: Array<{
 
 it.each(usageCases)('normalizes Anthropic $name without counting caches twice', async ({ usage, expectedInputTokens }) => {
   createMessageStream.mockReset()
-  createMessageStream.mockReturnValue(Object.assign((async function* () {})(), {
-    finalMessage: async () => ({ usage, stop_reason: 'end_turn' }),
-  }))
+  // 原始事件流: 输入侧用量在 message_start, output_tokens 的累计值在 message_delta
+  createMessageStream.mockResolvedValue((async function* () {
+    yield { type: 'message_start', message: { usage: { ...usage, output_tokens: 1 } } }
+    yield { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: usage.output_tokens } }
+  })())
 
   const provider = new AnthropicProvider({
     id: 'usage-test',

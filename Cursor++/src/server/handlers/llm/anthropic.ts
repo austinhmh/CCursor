@@ -16,8 +16,7 @@
  *
  * Level → effort 映射:
  *   minimal → low (Anthropic 没有 minimal 档)
- *   low / medium / high → 同名
- *   xhigh → max  (只在 4.6 可用)
+ *   low / medium / high / xhigh / max → 同名
  */
 import Anthropic from '@anthropic-ai/sdk';
 import type { ProviderEntry } from '../../data/defaults';
@@ -25,11 +24,12 @@ import type { LLMProvider, LLMStreamRequest, LLMStreamEvent } from './types';
 import { assertValidAnthropicToolUseContract } from './anthropicContract';
 import { applyAnthropicCacheBreakpoints, encodeAnthropicRequestMessages, encodeAnthropicTools } from './conversationCodec';
 import { logger } from '../../logger';
+import { recordPromptCacheRefresh } from './promptCacheExpiry';
 import { createProxiedFetch } from './proxyFetch';
 import { createTransformDiagnostics, hasTransformMutations, transformMessages } from './transformMessages';
 import { buildDefaultHeaders } from './userAgent';
 
-type AnthropicEffort = 'low' | 'medium' | 'high' | 'max';
+type AnthropicEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 function mapThinkingLevelToAnthropicEffort(level: NonNullable<LLMStreamRequest['thinkingLevel']>): AnthropicEffort {
     switch (level) {
@@ -37,7 +37,7 @@ function mapThinkingLevelToAnthropicEffort(level: NonNullable<LLMStreamRequest['
         case 'low': return 'low';
         case 'medium': return 'medium';
         case 'high': return 'high';
-        case 'xhigh': return 'max';       // Anthropic SDK effort 最高档为 max
+        case 'xhigh': return 'xhigh';
         case 'max': return 'max';
     }
 }
@@ -45,10 +45,8 @@ function mapThinkingLevelToAnthropicEffort(level: NonNullable<LLMStreamRequest['
 export class AnthropicProvider implements LLMProvider {
     readonly name = 'anthropic';
     private client: Anthropic;
-    private promptCacheTtl: ProviderEntry['promptCacheTtl'];
 
     constructor(entry: ProviderEntry) {
-        this.promptCacheTtl = entry.promptCacheTtl;
         const opts: ConstructorParameters<typeof Anthropic>[0] = {};
         if (entry.baseUrl) {
             opts.baseURL = entry.baseUrl;
@@ -81,7 +79,7 @@ export class AnthropicProvider implements LLMProvider {
             }, '[HISTORY_REPAIR] provider conversation transformed');
         }
         const encoded = encodeAnthropicRequestMessages(transformed);
-        const cached = applyAnthropicCacheBreakpoints(encoded.system, encoded.messages, this.promptCacheTtl);
+        const cached = applyAnthropicCacheBreakpoints(encoded.system, encoded.messages, request.anthropicCacheTtl);
         assertValidAnthropicToolUseContract(cached.messages);
 
         const params: Anthropic.MessageCreateParamsStreaming = {
@@ -133,13 +131,38 @@ export class AnthropicProvider implements LLMProvider {
         if (request.anthropicBetas)
             betas.push(...request.anthropicBetas.filter(b => !betas.includes(b)));
 
+        const requestStartedAt = Date.now();
+        // 用原始事件流而不是 messages.stream(): 后者的 MessageStream 会自己拼接并解析工具参数,
+        // 模型给出非法 JSON (参数里的正则、代码带了 \d、\( 这类转义) 时直接让整条流报错,
+        // 这一轮输出全部作废、被客户端整轮重试。工具参数交给 conversationRuntime 解析和修正。
         const stream = betas.length > 0
-            ? this.client.beta.messages.stream({ ...params, betas } as any)
-            : this.client.messages.stream(params);
+            ? await this.client.beta.messages.create({ ...params, betas } as Anthropic.Beta.Messages.MessageCreateParamsStreaming)
+            : await this.client.messages.create(params);
         const contentBlocks = new Map<number, { type: string; id?: string; name?: string; signature?: string }>();
+        // 与 MessageStream 的合并方式一致: message_start 给出初始用量, message_delta 里的 usage 是累计值
+        const usage = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+        let messageStarted = false;
+        let stopReason: string | null = null;
 
         for await (const event of stream) {
             switch (event.type) {
+                case 'message_start': {
+                    messageStarted = true;
+                    const startUsage = event.message.usage;
+                    usage.input_tokens = startUsage.input_tokens;
+                    usage.output_tokens = startUsage.output_tokens;
+                    usage.cache_read_input_tokens = startUsage.cache_read_input_tokens ?? 0;
+                    usage.cache_creation_input_tokens = startUsage.cache_creation_input_tokens ?? 0;
+                    break;
+                }
+                case 'message_delta': {
+                    stopReason = event.delta.stop_reason ?? stopReason;
+                    usage.output_tokens = event.usage.output_tokens;
+                    usage.input_tokens = event.usage.input_tokens ?? usage.input_tokens;
+                    usage.cache_read_input_tokens = event.usage.cache_read_input_tokens ?? usage.cache_read_input_tokens;
+                    usage.cache_creation_input_tokens = event.usage.cache_creation_input_tokens ?? usage.cache_creation_input_tokens;
+                    break;
+                }
                 case 'content_block_start': {
                     const block = event.content_block;
                     if (block.type === 'tool_use') {
@@ -185,25 +208,28 @@ export class AnthropicProvider implements LLMProvider {
             }
         }
 
-        const finalMessage = await stream.finalMessage();
-        const cacheRead = finalMessage.usage.cache_read_input_tokens ?? 0;
-        const cacheWrite = finalMessage.usage.cache_creation_input_tokens ?? 0;
-        const totalInputTokens = finalMessage.usage.input_tokens + cacheRead + cacheWrite; // Normalize the three disjoint Anthropic input buckets.
+        if (!messageStarted) {
+            throw new Error('Anthropic stream ended without a message_start event');
+        }
+        const cacheRead = usage.cache_read_input_tokens;
+        const cacheWrite = usage.cache_creation_input_tokens;
+        const totalInputTokens = usage.input_tokens + cacheRead + cacheWrite; // Normalize the three disjoint Anthropic input buckets.
         if (cacheRead || cacheWrite) {
             logger.info({
                 model: request.model,
                 cacheRead,
                 cacheWrite,
-                input: finalMessage.usage.input_tokens,
+                input: usage.input_tokens,
                 totalInputTokens, // Preserve raw input alongside the normalized total.
             }, '[ANTHROPIC] prompt cache');
+            recordPromptCacheRefresh(request.conversationId, request.model, request.anthropicCacheTtl === '1h' ? 3600 : 300, requestStartedAt);
         }
         yield {
             type: 'done',
-            stopReason: finalMessage.stop_reason ?? 'end_turn',
+            stopReason: stopReason ?? 'end_turn',
             usage: {
                 inputTokens: totalInputTokens, // Downstream consumers receive the complete prompt size.
-                outputTokens: finalMessage.usage.output_tokens,
+                outputTokens: usage.output_tokens,
                 cacheReadTokens: cacheRead || undefined,
                 cacheWriteTokens: cacheWrite || undefined,
             },

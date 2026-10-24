@@ -8,6 +8,8 @@ import { warmupBlobsAsync } from './blobStore';
 import { ensureAndMigrateHistoryRoots, ensureResumeTurnBlobs } from './blobTransfer';
 import { logger } from '../../logger';
 import { isAgentRunAbortedError } from './wait';
+import { makeByokConnectError } from '../errors';
+import { ErrorDetails_Error } from '../../gen/aiserver_v1_shared_pb';
 import { preparePlanModel } from './planModelContinuity';
 import { mergePromptContext, readPromptSnapshot, type PromptContextDomainName } from './requestContextSnapshot';
 import {
@@ -183,8 +185,16 @@ export async function* handleRunRequest(
 
         const hasUserContent = parsed.userText || parsed.selectedImages.length > 0
         if (!hasUserContent && !parsed.isResume && !parsed.isExecutePlan && !parsed.isBackgroundTaskCompletion) {
-            logger.warn({ keys: Object.keys(msg) }, '[AGENT] runRequest without userText/images, resume, executePlan, summarizeAction, or backgroundTaskCompletionAction');
-            return;
+            const runRequest = msg.runRequest as Record<string, unknown> | undefined;
+            const actionKeys = Object.keys((runRequest?.action as Record<string, unknown> | undefined) ?? {});
+            logger.warn({ actionKeys }, '[AGENT] runRequest without a supported action');
+            // 静默结束会被客户端当成连接中断并无限重试，必须明确报不可重试的错误。
+            throw makeByokConnectError({
+                errorCode: ErrorDetails_Error.CUSTOM,
+                title: 'Unsupported agent action',
+                detail: `Cursor++ cannot handle this request (${actionKeys.join(', ') || 'empty action'}). Send a new message to continue.`,
+                isRetryable: false,
+            });
         }
 
         preparePlanModel(parsed);

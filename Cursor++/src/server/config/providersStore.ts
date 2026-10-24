@@ -66,7 +66,6 @@ function withFallback(loaded: Partial<ProvidersConfig> | null): ProvidersConfig 
       models: Array.isArray(p.models) ? p.models : [],
       ...(p.proxyUrl ? { proxyUrl: p.proxyUrl } : {}),
       ...(p.headers && typeof p.headers === 'object' && Object.keys(p.headers).length > 0 ? { headers: p.headers } : {}),
-      ...(p.promptCacheTtl === '1h' ? { promptCacheTtl: '1h' as const } : {}),
     })),
   }
 }

@@ -189,12 +189,47 @@ describe('ordered session lifecycle', () => {
     expect(session.appendSequence?.pending.size).toBe(0)
   })
 
-  it('retains a closed identity long enough to reject late append retries', () => {
+  it('silently drops late appends that reach a finished stream', () => {
     const session = createSession()
+    appendJson(session.requestId, 0n, createUserMessage('original run'))
     closeSession(session.requestId)
-    expect(() => appendJson(session.requestId, 0n, createUserMessage('late retry'))).toThrow(/session is closed/)
+    expect(() => appendJson(session.requestId, 5n, createUserMessage('queued after turn end'))).not.toThrow()
     expect(getOrCreateSession(session.requestId)).toBe(session)
+    expect(session.messages).toEqual([])
     vi.advanceTimersByTime(SESSION_RETENTION_MS)
     expect(getOrCreateSession(session.requestId)).not.toBe(session)
+  })
+
+  it('lets a new stream reuse the request ID after the previous run finished (RunSSE first)', async () => {
+    const finished = createSession()
+    const firstController = new AbortController()
+    attachSessionTransport(finished, firstController.signal)()
+    closeSession(finished.requestId)
+
+    const renewed = getOrCreateSession(finished.requestId, { renewFinished: true })
+    expect(renewed).not.toBe(finished)
+    const detach = attachSessionTransport(renewed, new AbortController().signal)
+    const queued = createUserMessage('queued message')
+    appendJson(finished.requestId, 0n, queued)
+    expect(await waitForMessageMatching(renewed, () => true, null)).toEqual(queued)
+    detach()
+  })
+
+  it('lets a new stream reuse the request ID when its first append arrives before RunSSE', async () => {
+    const finished = createSession()
+    closeSession(finished.requestId)
+    const queued = createUserMessage('queued message')
+    appendJson(finished.requestId, 0n, queued)
+
+    const renewed = getOrCreateSession(finished.requestId, { renewFinished: true })
+    expect(renewed).not.toBe(finished)
+    expect(await waitForMessageMatching(renewed, () => true, null)).toEqual(queued)
+  })
+
+  it('never replaces a session whose RunSSE consumer is still attached', () => {
+    const active = createSession()
+    const detach = attachSessionTransport(active, new AbortController().signal)
+    expect(getOrCreateSession(active.requestId, { renewFinished: true })).toBe(active)
+    detach()
   })
 })

@@ -418,6 +418,20 @@ export function ModelCard() {
               </div>
             </template>
 
+            {/* Anthropic: prompt cache TTL selector */}
+            <template x-if="p.type === 'anthropic'">
+              <div class="qs-item" title="Expose prompt cache TTL (5m / 1h) selector in model picker">
+                <div class="qs-row">
+                  <span class="qs-label">Cache TTL Options</span>
+                  <label class="qs-switch">
+                    <input type="checkbox" x-bind:checked="m.parameters?.cacheTtl === true" x-on:change="$store.app.setEditParam(p.id, m.id, 'cacheTtl', $event.target.checked || undefined)" />
+                    <span class="qs-switch-track"></span>
+                    <span class="qs-switch-knob"></span>
+                  </label>
+                </div>
+              </div>
+            </template>
+
             {/* Context options */}
             <div class="qs-item" title="Expose context window size selector in Edit panel">
               <div class="qs-row">

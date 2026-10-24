@@ -40,6 +40,12 @@ export function preparePlanModel(parsed: ParsedRunRequest): void {
   }, '[PLAN_MODEL] build uses current composer model')
 }
 
+/** 该会话最近一次普通请求里输入框选中的模型；服务端重启后、还没收到普通请求前为 undefined */
+export function getLatestComposerModel(conversationId: string): ModelSnapshot | undefined {
+  const composerModel = latestComposerModels.get(conversationId)
+  return composerModel ? structuredClone(composerModel) : undefined
+}
+
 export function resetPlanModelContinuityForTests(): void {
   latestComposerModels.clear()
 }

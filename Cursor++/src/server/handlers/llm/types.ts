@@ -75,6 +75,10 @@ export interface LLMStreamRequest {
   promptSurfaceHash?: string
   /** OpenAI service_tier: "priority" 启用优先推理 */
   serviceTier?: 'priority' | 'default'
+  /** Anthropic cache_control 断点 TTL；缺省为 API 默认 5m */
+  anthropicCacheTtl?: '1h'
+  /** 所属会话，用于按会话记录 prompt cache 过期时间；不发给 provider */
+  conversationId?: string
   /** Anthropic beta headers — 如 context-1m, interleaved-thinking 等 */
   anthropicBetas?: string[]
 }

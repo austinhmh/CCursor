@@ -29,7 +29,7 @@ type RequestedModelSnapshot = NonNullable<ParsedRunRequest['requestedModelSnapsh
 
 function parseRequestedModelParameters(parameters: RequestedModelSnapshot['parameters']): Pick<
   ParsedRunRequest,
-  'clientThinking' | 'clientThinkingLevel' | 'clientThinkingBudget' | 'clientFast' | 'contextTokenLimit'
+  'clientThinking' | 'clientThinkingLevel' | 'clientThinkingBudget' | 'clientFast' | 'clientPromptCacheTtl' | 'contextTokenLimit'
 > {
   const parameterMap = new Map(parameters.map(parameter => [parameter.id, parameter.value]))
   let clientThinking = parameterMap.has('thinking') ? parameterMap.get('thinking') === 'true' : undefined
@@ -49,6 +49,7 @@ function parseRequestedModelParameters(parameters: RequestedModelSnapshot['param
     clientThinkingLevel,
     clientThinkingBudget: budget && Number.isFinite(budget) ? budget : undefined,
     clientFast: parameterMap.has('fast') ? parameterMap.get('fast') === 'true' : undefined,
+    clientPromptCacheTtl: parameterMap.get('cacheTtl') === '1h' ? '1h' : undefined,
     contextTokenLimit: context && Number.isFinite(context) && context > 0 ? Math.floor(context) : undefined,
   }
 }
@@ -96,6 +97,34 @@ function parseBackgroundTaskCompletions(action: Record<string, unknown> | undefi
     ...(typeof c.outputPath === 'string' ? { outputPath: c.outputPath } : {}),
     ...(typeof c.threadId === 'string' ? { threadId: c.threadId } : {}),
   }))
+}
+
+function formatAsyncAskQuestionCompletion(action: Record<string, unknown> | undefined): string | undefined {
+  const completion = action?.asyncAskQuestionCompletionAction as Record<string, unknown> | undefined
+  if (!completion)
+    return undefined
+  const originalArgs = (completion.originalArgs ?? {}) as Record<string, unknown>
+  const questions = (originalArgs.questions as Array<Record<string, unknown>> | undefined) ?? []
+  const result = (completion.result ?? {}) as Record<string, unknown>
+  const rejected = result.rejected as Record<string, unknown> | undefined
+  if (rejected)
+    return `The user dismissed the earlier question without answering${typeof rejected.reason === 'string' && rejected.reason ? `: ${rejected.reason}` : ''}.`
+  const failure = result.error as Record<string, unknown> | undefined
+  if (failure)
+    return `The earlier question could not be answered${typeof failure.errorMessage === 'string' && failure.errorMessage ? `: ${failure.errorMessage}` : ''}.`
+
+  const success = (result.success ?? {}) as Record<string, unknown>
+  const answers = (success.answers as Array<Record<string, unknown>> | undefined) ?? []
+  const answerLines = answers.map((answer) => {
+    const question = questions.find(candidate => candidate.id === answer.questionId)
+    const options = (question?.options as Array<Record<string, unknown>> | undefined) ?? []
+    const selectedLabels = ((answer.selectedOptionIds as string[] | undefined) ?? [])
+      .map(optionId => String(options.find(option => option.id === optionId)?.label ?? optionId))
+    const freeformText = typeof answer.freeformText === 'string' ? answer.freeformText.trim() : ''
+    const answerText = [...selectedLabels, ...(freeformText ? [freeformText] : [])].join('; ') || '(no answer)'
+    return `- ${String(question?.prompt ?? answer.questionId ?? 'question')}\n  Answer: ${answerText}`
+  })
+  return `The user answered the earlier question:\n${answerLines.join('\n') || '(no answers)'}`
 }
 
 function formatBackgroundTaskCompletionMessage(completions: ParsedBackgroundTaskCompletion[]): string {
@@ -775,6 +804,7 @@ export function parseRunRequest(
   const planContent = (executePlanAction?.planFileContent as string) ?? ''
   const planFileUri = (executePlanAction?.planFileUri as string) ?? ''
   const baseUserText = (userMessage?.text as string) ?? ''
+  const asyncAskQuestionAnswerText = formatAsyncAskQuestionCompletion(action)
   const backgroundTaskCompletionText = isBackgroundTaskCompletion
     ? formatBackgroundTaskCompletionMessage(backgroundTaskCompletions)
     : ''
@@ -798,7 +828,7 @@ export function parseRunRequest(
       ? `Execute the following plan:\n\n${planContent}`
       : isBackgroundTaskCompletion
         ? backgroundTaskCompletionText
-        : baseUserText,
+        : asyncAskQuestionAnswerText ?? baseUserText,
     modelId,
     requestedModelSnapshot,
     conversationId: (runRequest.conversationId as string) ?? '',
@@ -815,7 +845,7 @@ export function parseRunRequest(
     dynamicToolCount: 0,
     dynamicToolTransitionReminder: false,
     ...parseRequestedModelParameters(requestedParams),
-    mode: (userMessage?.mode as string) ?? (isResume ? csMode : undefined) ?? 'AGENT_MODE_AGENT',
+    mode: (userMessage?.mode as string) ?? ((isResume || asyncAskQuestionAnswerText !== undefined) ? csMode : undefined) ?? 'AGENT_MODE_AGENT',
     isSummarize,
     isSubagent,
     isBackgroundTaskCompletion,

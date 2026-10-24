@@ -170,7 +170,22 @@ function buildHookPayload(hasGlass) {
 
   const refreshLogic = `globalThis.__byokRefreshModels=function(){if(globalThis.__byokAiSvc&&typeof globalThis.__byokAiSvc.refreshDefaultModels==="function"){try{var p=globalThis.__byokAiSvc.refreshDefaultModels();console.log("[BYOK] refreshDefaultModels() invoked via captured aiService ref");if(p&&typeof p.then==="function")p.catch(function(e){console.warn("[BYOK] refreshDefaultModels failed:",e&&e.message||e)});return"service"}catch(e){console.warn("[BYOK] refreshDefaultModels threw:",e&&e.message||e)}}var btn=document.querySelector('[title="Refresh model list"]');if(btn&&typeof btn.click==="function"){btn.click();console.log("[BYOK] refresh triggered via DOM click fallback");return"click"}console.warn("[BYOK] no refresh mechanism available (aiService not captured, picker not visible)");return"none"};try{var _byokEs=new EventSource(_byokUrl+"/byok/events");_byokEs.addEventListener("open",function(){globalThis.__byokGlassStatus&&globalThis.__byokGlassStatus(true,_restPaths.length>2)});_byokEs.addEventListener("refresh",function(){console.log("[BYOK] refresh event received");globalThis.__byokRefreshModels&&globalThis.__byokRefreshModels()});_byokEs.addEventListener("routes",function(ev){try{var newPaths=JSON.parse(ev.data);_restPaths=newPaths;_restSet=new Set(newPaths);console.log("[BYOK] REST redirects hot-reloaded: "+newPaths.length+" paths");globalThis.__byokGlassStatus&&globalThis.__byokGlassStatus(void 0,newPaths.length>2)}catch(e){console.warn("[BYOK] routes event parse failed:",e&&e.message||e)}});_byokEs.addEventListener("error",function(){globalThis.__byokGlassStatus&&globalThis.__byokGlassStatus(false,void 0)})}catch(e){console.warn("[BYOK] EventSource init failed:",e&&e.message||e)}`;
 
-  return main + refreshLogic + pickerRefresh + glassStatus + `console.log("[BYOK] Hook loaded, collector="+_collectorUrl+", byok="+_byokUrl+", REST redirects="+_restPaths.length)})()`;
+  // Prompt cache 倒计时 — 显示在会话输入框底部按钮行右侧 (上下文用量圆环左边)
+  //
+  // 服务端经 /byok/events 推送 event:cache {conversationId, model, ttlSeconds, refreshedAt, expiresAt}。
+  // 按钮行右侧容器有两种实现:
+  //   编辑器窗口的 Solid 输入框 .composer-bar-input-buttons > .composer-button-area
+  //   React PromptInput .ui-prompt-input-toolbar__right
+  // 输入框所在会话的 id (= conversationId) 取自最近的祖先属性, 切换会话时随之变化:
+  //   编辑器窗口 .composer-bar[data-composer-id]
+  //   Agents Window 会话面板 [data-glass-agent-id] (glassFocusedConversation.js 同样据此识别会话)
+  // 所以每秒按它重新挑选对应会话渲染, 无需监听会话切换; 没有会话祖先的输入框不显示。
+  // 编辑历史消息的输入框与主输入框共用同一个按钮行组件, 且在会话容器里排在主输入框之前,
+  // 所以每个会话容器只取 DOM 顺序最后一个, 即底部主输入框。
+  // 节点插在 Solid/React 管理的容器里, 被重渲染移除后下一秒自动补回。
+  const cacheCountdown = `(function(){var _cExp={},_cToolbarSelector=".composer-bar-input-buttons > .composer-button-area,.ui-prompt-input-toolbar__right";function _cFmt(ms){var s=Math.ceil(ms/1000),m=Math.floor(s/60);s=s%60;return m+":"+(s<10?"0":"")+s}function _cRender(){var toolbars=document.querySelectorAll(_cToolbarSelector);for(var j=0;j<toolbars.length;j++){var toolbar=toolbars[j],owner=toolbar.closest("[data-composer-id],[data-glass-agent-id]"),ownerToolbars=owner?owner.querySelectorAll(_cToolbarSelector):[],cid=ownerToolbars[ownerToolbars.length-1]===toolbar?owner.getAttribute("data-composer-id")||owner.getAttribute("data-glass-agent-id"):null,el=toolbar.querySelector(":scope > .byok-cache-countdown"),exp=cid?_cExp[cid]:null;if(!exp){if(el)el.remove();continue}if(!el){el=document.createElement("span");el.className="byok-cache-countdown";el.style.cssText="font-size:11px;line-height:16px;font-variant-numeric:tabular-nums;white-space:nowrap;align-self:center;margin-right:4px;user-select:none;cursor:default;";toolbar.insertBefore(el,toolbar.firstChild)}var left=exp.expiresAt-Date.now(),ttl=exp.ttlSeconds>=3600?"1h":"5m",warnAt=Math.min(300000,exp.ttlSeconds*200);var text=left>0?"Cache "+_cFmt(left):"Cache expired";if(el.textContent!==text)el.textContent=text;el.style.color=left<=0?"var(--vscode-disabledForeground)":left<=warnAt?"var(--vscode-editorWarning-foreground)":"var(--cursor-text-tertiary,var(--vscode-descriptionForeground))";el.title=exp.model+" prompt cache ("+ttl+")\\nLast refreshed: "+new Date(exp.refreshedAt).toLocaleTimeString()+"\\nExpires: "+new Date(exp.expiresAt).toLocaleTimeString()+"\\nEstimated from the last cached request of this conversation."}}if(typeof _byokEs!=="undefined"&&_byokEs){_byokEs.addEventListener("cache",function(ev){try{var d=JSON.parse(ev.data);if(!d||!d.conversationId||typeof d.expiresAt!=="number")return;var prev=_cExp[d.conversationId];if(!prev||prev.refreshedAt<=d.refreshedAt)_cExp[d.conversationId]=d;_cRender()}catch(e){console.warn("[BYOK] cache event parse failed:",e&&e.message||e)}})}setInterval(_cRender,1000)})();`;
+
+  return main + refreshLogic + pickerRefresh + glassStatus + cacheCountdown + `console.log("[BYOK] Hook loaded, collector="+_collectorUrl+", byok="+_byokUrl+", REST redirects="+_restPaths.length)})()`;
 }
 
 // ---- AST fingerprinting + patch ----
@@ -646,6 +661,41 @@ function patchSingleWorkbench(filePath, label, paths, log) {
   createBackup(filePath, 'inject', log);
   writeFileSync(filePath, patched);
   updateChecksums(paths, [filePath], 'inject', log);
+}
+
+/**
+ * 已注入过的 workbench 只替换开头的 hook payload, 保留 dispatcher 改写和其他 patch。
+ * payload 升级 (如新增输入框缓存倒计时) 时不必先 uninstall 再 install。
+ */
+export function refreshInjectPayload(paths, log) {
+  const startMarker = `/* ${HOOK_SOURCE_MARKER} */`;
+  const endMarker = '/* CURSOR-BYOK-HOOK-END */';
+  const targets = [
+    { path: paths.workbenchJs, label: 'desktop' },
+    { path: paths.glassJs, label: 'glass' },
+  ];
+
+  for (const { path, label } of targets) {
+    if (!existsSync(path))
+      continue;
+    const code = readFileSync(path, 'utf-8');
+    if (!isInjectPatched(code)) {
+      log?.(`[inject] ${label}: not patched, skipping payload refresh`);
+      continue;
+    }
+    const endMarkerIndex = code.indexOf(endMarker);
+    if (!code.startsWith(startMarker) || endMarkerIndex === -1)
+      throw new Error(`${label}: renderer hook payload markers not found`);
+
+    const nextPayload = buildHookPayload(paths.hasGlass);
+    if (code.slice(startMarker.length, endMarkerIndex) === nextPayload) {
+      log?.(`[inject] ${label}: payload up to date`);
+      continue;
+    }
+    writeFileSync(path, startMarker + nextPayload + code.slice(endMarkerIndex));
+    updateChecksums(paths, [path], 'inject', log);
+    log?.(`[inject] ${label}: payload refreshed`);
+  }
 }
 
 export function patchInject(paths, log) {

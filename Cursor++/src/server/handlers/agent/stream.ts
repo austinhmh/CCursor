@@ -705,6 +705,25 @@ export async function* translateStream(
   keepAliveMs = AGENT_HEARTBEAT_INTERVAL_MS,
   resolveToolModelCallId?: (event: LLMStreamEvent, defaultModelCallId: string) => string | undefined,
 ): AsyncIterable<AgentServerMessage> {
+  const iterator = events[Symbol.asyncIterator]()
+  try {
+    yield* translateEvents(iterator, stepId, onEvent, keepAliveMs, resolveToolModelCallId)
+  }
+  finally {
+    // 上游靠手动 next() 驱动, 消费方提前结束 (客户端中断、下游抛错) 时没人替它调 return:
+    // provider 的 SDK 流得不到关闭, 会在后台把整个响应读完, 上游请求一直跑到生成结束。
+    // 不 await: 上游正在等下一个事件时 (心跳期间) return 会排到该事件之后, 本轮收尾不能跟着等。
+    iterator.return?.().catch(() => {})
+  }
+}
+
+async function* translateEvents(
+  iterator: AsyncIterator<LLMStreamEvent>,
+  stepId: string,
+  onEvent: ((event: LLMStreamEvent) => AgentServerMessage | AgentServerMessage[] | void) | undefined,
+  keepAliveMs: number,
+  resolveToolModelCallId: ((event: LLMStreamEvent, defaultModelCallId: string) => string | undefined) | undefined,
+): AsyncIterable<AgentServerMessage> {
   const startTime = Date.now()
   let thinkingStartTime = startTime
   let isThinking = false
@@ -713,7 +732,6 @@ export async function* translateStream(
   let thinkingChars = 0
   let textChars = 0
 
-  const iterator = events[Symbol.asyncIterator]()
   let lastContentTime = startTime
   let idleHintSent = false
 

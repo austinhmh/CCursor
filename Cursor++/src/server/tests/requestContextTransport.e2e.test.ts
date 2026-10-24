@@ -29,11 +29,13 @@ import {
   AskQuestionSuccess_AnswerSchema,
   AskQuestionSuccessSchema,
   AssistantMessageSchema,
+  CancelActionSchema,
   ConversationActionSchema,
   ConversationStateStructureSchema,
   ConversationStepSchema,
   ConversationTurnStructureSchema,
   CursorRuleSchema,
+  ExecutePlanActionSchema,
   ExtraContextEntrySchema,
   InteractionResponseSchema,
   RequestContextEnvSchema,
@@ -48,7 +50,7 @@ import {
 import { BidiService } from '../gen/aiserver_v1_pb'
 import { resetBlobCacheForTests } from '../handlers/agent/blobStore'
 import { resetProviderInstanceCache } from '../handlers/llm/providerRuntime'
-import registerAgentService from '../services/core/AgentService'
+import registerAgentService, { setQueuedFollowUpGraceForTests } from '../services/core/AgentService'
 import registerBidiService from '../services/core/BidiService'
 
 const providerTransport = vi.hoisted(() => ({ fetch: vi.fn() }))
@@ -72,6 +74,7 @@ interface ResponsesBody {
 interface TestClientResponder {
   resolveBlob?: (identifier: Uint8Array) => Uint8Array | undefined
   answerQuestion?: (query: InteractionQuery) => InteractionResponse | undefined
+  messageAfterFrame?: (frame: AgentServerMessage) => AgentClientMessage | Promise<AgentClientMessage> | undefined
 }
 
 interface LegacyBlob {
@@ -110,6 +113,37 @@ function createTextProviderResponse(text: string): Response {
       },
     },
   ])
+}
+
+function createSlowTextProviderResponse(
+  deltaCount: number,
+  intervalMs: number,
+  onUpstreamCancelled: () => void,
+): Response {
+  const encoder = new TextEncoder()
+  let deltaTimer: ReturnType<typeof setInterval> | undefined
+  return new Response(new ReadableStream<Uint8Array>({
+    start(controller) {
+      let sentDeltaCount = 0
+      deltaTimer = setInterval(() => {
+        if (sentDeltaCount < deltaCount) {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'response.output_text.delta', delta: `summary part ${sentDeltaCount} ` })}\n\n`))
+          sentDeltaCount++
+          return
+        }
+        clearInterval(deltaTimer)
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify({
+          type: 'response.completed',
+          response: { status: 'completed', usage: { input_tokens: 100, output_tokens: 10 } },
+        })}\n\n`))
+        controller.close()
+      }, intervalMs)
+    },
+    cancel() {
+      clearInterval(deltaTimer)
+      onUpstreamCancelled()
+    },
+  }), { headers: { 'Content-Type': 'text/event-stream' } })
 }
 
 function createPushedContext(params: {
@@ -182,6 +216,7 @@ function createRunMessage(params: {
   extraContextBlobIds?: Uint8Array[]
   prependUserMessages?: Array<{ text: string, messageId: string }>
   supportsDynamicTools?: boolean
+  subagentTypeName?: string
 }): AgentClientMessage {
   return create(AgentClientMessageSchema, {
     message: {
@@ -191,6 +226,7 @@ function createRunMessage(params: {
         conversationState: params.conversationState,
         requestedModel: create(RequestedModelSchema, { modelId: 'e2e-responses' }),
         clientSupportsPromptContextUsageRpc: params.supportsDynamicTools ?? false,
+        subagentTypeName: params.subagentTypeName,
         action: create(ConversationActionSchema, {
           action: {
             case: 'userMessageAction',
@@ -265,6 +301,75 @@ function createSummarizeMessage(
       }),
     },
   })
+}
+
+function createExecutePlanMessage(
+  conversationId: string,
+  conversationState: ConversationStateStructure,
+  planRecordedModelId: string,
+): AgentClientMessage {
+  return create(AgentClientMessageSchema, {
+    message: {
+      case: 'runRequest',
+      value: create(AgentRunRequestSchema, {
+        conversationId,
+        conversationState,
+        requestedModel: create(RequestedModelSchema, { modelId: planRecordedModelId }),
+        action: create(ConversationActionSchema, {
+          action: {
+            case: 'executePlanAction',
+            value: create(ExecutePlanActionSchema, {
+              planFileContent: '1. Implement the change\n2. Run the tests',
+              executionMode: AgentMode.AGENT,
+            }),
+          },
+        }),
+      }),
+    },
+  })
+}
+
+function createQueuedUserMessage(text: string, messageId: string): AgentClientMessage {
+  return create(AgentClientMessageSchema, {
+    message: {
+      case: 'conversationAction',
+      value: create(ConversationActionSchema, {
+        action: {
+          case: 'userMessageAction',
+          value: create(UserMessageActionSchema, {
+            userMessage: create(UserMessageSchema, { text, messageId, mode: AgentMode.AGENT }),
+          }),
+        },
+      }),
+    },
+  })
+}
+
+function createCancelMessage(reason: string): AgentClientMessage {
+  return create(AgentClientMessageSchema, {
+    message: {
+      case: 'conversationAction',
+      value: create(ConversationActionSchema, {
+        action: {
+          case: 'cancelAction',
+          value: create(CancelActionSchema, { reason }),
+        },
+      }),
+    },
+  })
+}
+
+function sendOnceAfterInteraction(
+  updateCase: string,
+  message: AgentClientMessage,
+): (frame: AgentServerMessage) => AgentClientMessage | undefined {
+  let messageSent = false
+  return (frame) => {
+    if (messageSent || frame.message.case !== 'interactionUpdate' || frame.message.value.message.case !== updateCase)
+      return undefined
+    messageSent = true
+    return message
+  }
 }
 
 function createTestTransport() {
@@ -386,6 +491,10 @@ async function sendRun(
         createPreCompactHookResponse(frame.message.value.id, frame.message.value.execId),
       )
     }
+
+    const followingMessage = await responder.messageAfterFrame?.(frame)
+    if (followingMessage)
+      await appendAgentMessage(bidiClient, requestId, appendSeqno++, followingMessage)
   }
   return frames
 }
@@ -405,6 +514,35 @@ async function uploadConversationBlobs(
 
 function blobKey(identifier: Uint8Array): string {
   return Buffer.from(identifier).toString('base64')
+}
+
+async function buildCompactableHistory(
+  conversationId: string,
+  clientBlobs: Map<string, Uint8Array>,
+): Promise<ConversationStateStructure> {
+  const requestContext = createPushedContext({ rulesInfoComplete: true })
+  let conversationState: ConversationStateStructure | undefined
+  for (let turnIndex = 0; turnIndex < 4; turnIndex++) {
+    const frames = await sendRun(createRunMessage({
+      conversationId,
+      messageId: `history-user-${turnIndex}`,
+      text: `History turn ${turnIndex} ${'x'.repeat(600)}`,
+      conversationState,
+      requestContext,
+      supportsDynamicTools: true,
+    }), {
+      resolveBlob: identifier => clientBlobs.get(blobKey(identifier)),
+    })
+    conversationState = acceptAndValidateClientFrames(frames, clientBlobs)
+  }
+  return conversationState!
+}
+
+function listSummaryCompletionMessages(frames: AgentServerMessage[]): Array<string | undefined> {
+  return frames.flatMap(frame =>
+    frame.message.case === 'interactionUpdate' && frame.message.value.message.case === 'summaryCompleted'
+      ? [frame.message.value.message.value.hookMessage]
+      : [])
 }
 
 function latestCheckpoint(frames: AgentServerMessage[]): ConversationStateStructure {
@@ -562,6 +700,7 @@ function createAskQuestionResponse(query: InteractionQuery): InteractionResponse
 }
 
 beforeEach(async () => {
+  setQueuedFollowUpGraceForTests(0)
   previousDatabasePath = process.env.BYOK_AGENT_DB_PATH
   databaseDirectory = mkdtempSync(join(tmpdir(), 'ccursor-request-context-e2e-'))
   process.env.BYOK_AGENT_DB_PATH = join(databaseDirectory, 'history.sqlite')
@@ -582,6 +721,12 @@ beforeEach(async () => {
         id: 'e2e-responses',
         apiModel: 'gpt-5.6-e2e',
         displayName: 'Request Context E2E',
+        contextTokenLimit: 400_000,
+        thinking: false,
+      }, {
+        id: 'e2e-plan-recorded',
+        apiModel: 'gpt-5.6-plan-e2e',
+        displayName: 'Plan Recorded Model',
         contextTokenLimit: 400_000,
         thinking: false,
       }],
@@ -681,6 +826,68 @@ describe('request context ConnectRPC end-to-end', () => {
       .toEqual(providerRequests[0].input)
     expect(JSON.stringify(providerRequests[1].input.at(-1))).toContain('Second question')
     expect(secondCheckpoint.turns).toHaveLength(2)
+  })
+
+  it('continues a queued message that the client writes into the stream after turnEnded', async () => {
+    setQueuedFollowUpGraceForTests(2_000)
+    const frames = await sendRun(createRunMessage({
+      conversationId: randomUUID(),
+      messageId: 'first-user',
+      text: 'First question',
+      requestContext: createPushedContext({ ruleContent: 'Stable pushed-context rule', rulesInfoComplete: true }),
+    }), {
+      messageAfterFrame: sendOnceAfterInteraction('turnEnded', createQueuedUserMessage('Queued question', 'queued-user')),
+    })
+
+    const appendedMessageIds = frames.flatMap(frame =>
+      frame.message.case === 'interactionUpdate' && frame.message.value.message.case === 'userMessageAppended'
+        ? [frame.message.value.message.value.userMessage?.messageId]
+        : [])
+    expect(appendedMessageIds).toEqual(['queued-user'])
+    expect(providerRequests).toHaveLength(2)
+    expect(providerRequests[1].input.slice(0, providerRequests[0].input.length))
+      .toEqual(providerRequests[0].input)
+    expect(JSON.stringify(providerRequests[1].input)).toContain('Stable pushed-context rule')
+    expect(JSON.stringify(providerRequests[1].input.at(-1))).toContain('Queued question')
+    expect(latestCheckpoint(frames).turns).toHaveLength(2)
+  })
+
+  it('runs a message queued during a Build on the current composer model instead of the plan model', async () => {
+    const conversationId = randomUUID()
+    const clientBlobs = new Map<string, Uint8Array>()
+    const firstFrames = await sendRun(createRunMessage({
+      conversationId,
+      messageId: 'first-user',
+      text: 'Plan the change',
+      requestContext: createPushedContext({ rulesInfoComplete: true }),
+    }))
+    const firstCheckpoint = acceptAndValidateClientFrames(firstFrames, clientBlobs)
+
+    setQueuedFollowUpGraceForTests(2_000)
+    await sendRun(createExecutePlanMessage(conversationId, firstCheckpoint, 'e2e-plan-recorded'), {
+      resolveBlob: identifier => clientBlobs.get(blobKey(identifier)),
+      messageAfterFrame: sendOnceAfterInteraction('turnEnded', createQueuedUserMessage('Queued during build', 'queued-user')),
+    })
+
+    expect(providerRequests.map(request => request.model)).toEqual(['gpt-5.6-e2e', 'gpt-5.6-e2e', 'gpt-5.6-e2e'])
+    expect(JSON.stringify(providerRequests[2].input.at(-1))).toContain('Queued during build')
+  })
+
+  it('closes a finished subagent stream without waiting for queued messages', async () => {
+    setQueuedFollowUpGraceForTests(2_000)
+    const frames = await sendRun(createRunMessage({
+      conversationId: randomUUID(),
+      messageId: 'subagent-task',
+      text: 'Inspect the repository',
+      requestContext: createPushedContext({ rulesInfoComplete: true }),
+      subagentTypeName: 'explore',
+    }), {
+      messageAfterFrame: sendOnceAfterInteraction('turnEnded', createQueuedUserMessage('Must not continue', 'queued-user')),
+    })
+
+    expect(providerRequests).toHaveLength(1)
+    expect(frames.some(frame => frame.message.case === 'interactionUpdate'
+      && frame.message.value.message.case === 'userMessageAppended')).toBe(false)
   })
 
   it('keeps the managed MCP auth system surface when a later user turn omits the capability field', async () => {
@@ -904,6 +1111,38 @@ describe('request context ConnectRPC end-to-end', () => {
     expect(renderedText).toContain('continued after answer')
   })
 
+  it('repairs invalid backslash escapes in tool arguments instead of running the tool with empty input', async () => {
+    // 模型把反斜杠原样写进参数: \( 在 JSON 字符串里是非法转义
+    const argumentsWithRawBackslash = '{"title": "Regex check", "questions": [{"id": "e2e_question", "prompt": "Does callWithPriority\\( match?", "options": [{"id": "first", "label": "First"}, {"id": "second", "label": "Second"}]}]}'
+    providerTransport.fetch.mockImplementation(async (endpoint: string, options: RequestInit) => {
+      recordProviderRequest(endpoint, options)
+      if (providerRequests.length === 1) {
+        return createProviderResponse([
+          { type: 'response.output_item.added', item: { type: 'function_call', id: 'fc_regex_1', call_id: 'call_regex_1', name: 'AskQuestion', arguments: '' } },
+          { type: 'response.function_call_arguments.delta', item_id: 'fc_regex_1', delta: argumentsWithRawBackslash },
+          { type: 'response.output_item.done', item: { type: 'function_call', id: 'fc_regex_1', call_id: 'call_regex_1', name: 'AskQuestion', arguments: argumentsWithRawBackslash } },
+          { type: 'response.completed', response: { status: 'completed', usage: { input_tokens: 100, output_tokens: 10 } } },
+        ])
+      }
+      return createTextProviderResponse('continued after answer')
+    })
+
+    const frames = await sendRun(createRunMessage({
+      conversationId: randomUUID(),
+      messageId: 'regex-question-user',
+      text: 'Ask me about the regex',
+      requestContext: createPushedContext({ rulesInfoComplete: false }),
+    }), {
+      answerQuestion: createAskQuestionResponse,
+    })
+
+    const askedPrompts = frames.flatMap(frame =>
+      frame.message.case === 'interactionQuery' && frame.message.value.query.case === 'askQuestionInteractionQuery'
+        ? frame.message.value.query.value.args?.questions.map(question => question.prompt) ?? []
+        : [])
+    expect(askedPrompts).toEqual(['Does callWithPriority\\( match?'])
+  })
+
   it('restores the cached tool surface when explicit summarize omits RequestContext, then continues from the compacted checkpoint', async () => {
     const conversationId = randomUUID()
     const clientBlobs = new Map<string, Uint8Array>()
@@ -992,5 +1231,81 @@ describe('request context ConnectRPC end-to-end', () => {
     expect(continuationInput).not.toContain('<historical_context')
     expect(continuationInput).not.toContain('Compaction turn 0')
     expect(continuationCheckpoint.turns.length).toBeGreaterThan(compactedCheckpoint.turns.length)
+  })
+
+  it('stops a summarize the user cancels mid-stream and leaves the unchanged history as the checkpoint', async () => {
+    const conversationId = randomUUID()
+    const clientBlobs = new Map<string, Uint8Array>()
+    const conversationState = await buildCompactableHistory(conversationId, clientBlobs)
+
+    let resolveSummaryRequestStarted!: () => void
+    const summaryRequestStarted = new Promise<void>((resolve) => {
+      resolveSummaryRequestStarted = resolve
+    })
+    let upstreamSummaryCancelled = false
+    providerTransport.fetch.mockImplementation(async (endpoint: string, options: RequestInit) => {
+      recordProviderRequest(endpoint, options)
+      resolveSummaryRequestStarted()
+      return createSlowTextProviderResponse(40, 50, () => {
+        upstreamSummaryCancelled = true
+      })
+    })
+    const cancelAfterSummaryStarted = sendOnceAfterInteraction('summaryStarted', createCancelMessage('user_stopped_generation'))
+    const summarizeFrames = await sendRun(createSummarizeMessage(conversationId, conversationState, undefined, true), {
+      resolveBlob: identifier => clientBlobs.get(blobKey(identifier)),
+      messageAfterFrame: (frame) => {
+        const cancelMessage = cancelAfterSummaryStarted(frame)
+        return cancelMessage && summaryRequestStarted.then(() => cancelMessage)
+      },
+    })
+
+    expect(listSummaryCompletionMessages(summarizeFrames)).toEqual(['Summarization cancelled.'])
+    expect(latestCheckpoint(summarizeFrames).rootPromptMessagesJson).toEqual(conversationState.rootPromptMessagesJson)
+    expect(providerRequests).toHaveLength(5)
+    expect(upstreamSummaryCancelled).toBe(true)
+  })
+
+  it('closes the upstream request when the user stops a conversation run mid-stream', async () => {
+    let upstreamCancelled = false
+    providerTransport.fetch.mockImplementation(async (endpoint: string, options: RequestInit) => {
+      recordProviderRequest(endpoint, options)
+      return createSlowTextProviderResponse(40, 50, () => {
+        upstreamCancelled = true
+      })
+    })
+
+    const frames = await sendRun(createRunMessage({
+      conversationId: randomUUID(),
+      messageId: 'stopped-user',
+      text: 'Question the user stops mid-answer',
+      requestContext: createPushedContext({ rulesInfoComplete: true }),
+    }), {
+      messageAfterFrame: sendOnceAfterInteraction('textDelta', createCancelMessage('user_stopped_generation')),
+    })
+
+    const turnEndedCount = frames.filter(frame =>
+      frame.message.case === 'interactionUpdate' && frame.message.value.message.case === 'turnEnded').length
+    expect(turnEndedCount).toBe(0)
+    expect(providerRequests).toHaveLength(1)
+    // 上游不被关闭时这条慢响应会照常发完 40 段自然结束, cancel 回调永远不会触发
+    await vi.waitFor(() => expect(upstreamCancelled).toBe(true))
+  })
+
+  it('leaves the unchanged history as the checkpoint when summarize produces no token reduction', async () => {
+    const conversationId = randomUUID()
+    const clientBlobs = new Map<string, Uint8Array>()
+    const conversationState = await buildCompactableHistory(conversationId, clientBlobs)
+    const oversizedSummary = Array.from({ length: 6000 }, (_, wordIndex) => `detail${wordIndex}`).join(' ')
+    providerTransport.fetch.mockImplementation(async (endpoint: string, options: RequestInit) => {
+      recordProviderRequest(endpoint, options)
+      return createTextProviderResponse(oversizedSummary)
+    })
+
+    const summarizeFrames = await sendRun(createSummarizeMessage(conversationId, conversationState, undefined, true), {
+      resolveBlob: identifier => clientBlobs.get(blobKey(identifier)),
+    })
+
+    expect(listSummaryCompletionMessages(summarizeFrames)).toEqual(['Compaction skipped because it produced no token reduction.'])
+    expect(latestCheckpoint(summarizeFrames).rootPromptMessagesJson).toEqual(conversationState.rootPromptMessagesJson)
   })
 })

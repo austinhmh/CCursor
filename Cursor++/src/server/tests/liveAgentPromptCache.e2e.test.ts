@@ -56,7 +56,7 @@ import {
 } from '../handlers/llm/openai-responses'
 import { resetPromptCacheDiagnosticsForTests } from '../handlers/llm/promptCacheDiagnostics'
 import { resetProviderInstanceCache } from '../handlers/llm/providerRuntime'
-import registerAgentService from '../services/core/AgentService'
+import registerAgentService, { setQueuedFollowUpGraceForTests } from '../services/core/AgentService'
 import registerBidiService from '../services/core/BidiService'
 
 interface CompletedOpenAIObservation {
@@ -259,6 +259,7 @@ function createPreCompactHookResponse(id: number, execId: string): AgentClientMe
 }
 
 async function startLiveAgentServer(): Promise<RunningServer> {
+  setQueuedFollowUpGraceForTests(0)
   const instance = Fastify({ logger: false })
   await instance.register(fastifyConnectPlugin, {
     routes(router) {

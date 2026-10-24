@@ -391,6 +391,8 @@ export interface ParsedRunRequest {
   clientThinkingLevel?: string
   clientThinkingBudget?: number
   clientFast?: boolean
+  /** 模型选择器里选的 Anthropic prompt cache TTL；未选或 5m 时为 undefined */
+  clientPromptCacheTtl?: '1h'
   /** 功能开关 */
   webSearchEnabled: boolean
   webFetchEnabled: boolean

@@ -37,7 +37,7 @@ import { BidiService } from '../gen/aiserver_v1_pb'
 import { resetBlobCacheForTests } from '../handlers/agent/blobStore'
 import { parseRunRequest } from '../handlers/agent/protocol'
 import { resetProviderInstanceCache } from '../handlers/llm/providerRuntime'
-import registerAgentService from '../services/core/AgentService'
+import registerAgentService, { setQueuedFollowUpGraceForTests } from '../services/core/AgentService'
 import registerBidiService from '../services/core/BidiService'
 
 const providerTransport = vi.hoisted(() => ({ fetch: vi.fn() }))
@@ -403,6 +403,7 @@ it.skipIf(process.env.CCURSOR_LOCAL_HISTORY_E2E !== '1')(
         return createTextProviderResponse(`local-replay-response-${providerRequests.length}`)
       })
 
+      setQueuedFollowUpGraceForTests(0)
       server = Fastify({ logger: false })
       await server.register(fastifyConnectPlugin, {
         routes(router) {

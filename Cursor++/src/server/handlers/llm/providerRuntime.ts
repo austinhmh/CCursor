@@ -54,6 +54,7 @@ export interface PrepareProviderRequestOptions {
     };
     isSubagent?: boolean;
     fastOverride?: boolean;
+    promptCacheTtl?: '1h';
     disabledTools?: Set<string>;
     contextTokenLimitOverride?: number;
     builtinToolsOverride?: LLMTool[];
@@ -224,6 +225,7 @@ export function resolveProviderRuntime(modelId: string): ProviderRuntime {
                 thinkingOverride,
                 isSubagent = false,
                 fastOverride,
+                promptCacheTtl,
                 disabledTools,
                 contextTokenLimitOverride,
                 builtinToolsOverride,
@@ -287,6 +289,7 @@ export function resolveProviderRuntime(modelId: string): ProviderRuntime {
                 : resolved.serviceTier
             const effectiveContextLimit = contextTokenLimitOverride ?? resolved.contextTokenLimit
             const promptCacheOptions = resolvePromptCacheOptions(resolved.provider, resolved.apiModel)
+            const anthropicCacheTtl = resolved.provider === 'anthropic' ? promptCacheTtl : undefined
             const anthropicBetas = (() => {
               if (resolved.provider !== 'anthropic')
                 return resolved.anthropicBetas ? [...resolved.anthropicBetas] : []
@@ -318,6 +321,7 @@ export function resolveProviderRuntime(modelId: string): ProviderRuntime {
                 thinkingBudgetTokens,
                 serviceTier,
                 promptCacheOptions,
+                anthropicCacheTtl,
                 anthropicBetas,
             })).digest('base64url');
 
@@ -338,7 +342,9 @@ export function resolveProviderRuntime(modelId: string): ProviderRuntime {
                     historyPrefixRelation,
                     promptSurfaceHash,
                     ...(serviceTier ? { serviceTier } : {}),
+                    ...(anthropicCacheTtl ? { anthropicCacheTtl } : {}),
                     ...(anthropicBetas.length ? { anthropicBetas } : {}),
+                    conversationId,
                 },
             };
         },

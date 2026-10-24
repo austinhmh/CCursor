@@ -27,11 +27,11 @@ vi.mock('openai', () => ({
 vi.mock('@anthropic-ai/sdk', () => ({
   default: class {
     messages = {
-      stream(parameters: Record<string, unknown>) {
+      async create(parameters: Record<string, unknown>) {
         sdkRequests.requests.push(parameters)
-        return Object.assign((async function* () {})(), {
-          finalMessage: async () => ({ usage: { input_tokens: 1, output_tokens: 0 }, stop_reason: 'end_turn' }),
-        })
+        return (async function* () {
+          yield { type: 'message_start', message: { usage: { input_tokens: 1, output_tokens: 0 } } }
+        })()
       },
     }
 

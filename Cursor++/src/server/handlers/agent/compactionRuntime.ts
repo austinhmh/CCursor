@@ -3,6 +3,8 @@ import type { PreparedProviderRequest, ProviderRuntime } from '../llm/providerRu
 import type { LLMMessage } from '../llm/types'
 import { workspaceUris, type ParsedRunRequest } from './protocol'
 import type { CompactionPlan } from './compactionStrategy'
+import type { AgentSession } from './session'
+import { throwIfSessionCancelled } from './wait'
 import { persistBlob } from '../../database/blobs'
 import { persistConversationCheckpoint } from '../../database/checkpoints'
 import { logger } from '../../logger'
@@ -74,6 +76,7 @@ export async function* executeTextCompaction(options: {
   readPaths: string[]
   clientSupportsDynamicProfile?: boolean
   allocateBlobId: () => number
+  session?: AgentSession | null
 }): AsyncGenerator<AgentServerMessage, TextCompactionResult | null, void> {
   const fullHistoryMessages = [
     ...options.compactionPlan.leading,
@@ -92,6 +95,8 @@ export async function* executeTextCompaction(options: {
   let bestProviderSummaryTokens = 0
 
   for (let attemptIndex = 0; attemptIndex < maximumProviderAttempts; attemptIndex++) {
+    if (options.session)
+      throwIfSessionCancelled(options.session)
     const summaryInstruction = buildSummaryAppendInstruction({
       preservedTailMessageCount: options.compactionPlan.keepTail.length,
       preservedTailFirstMessage: preservedTailFirstMessage
@@ -136,6 +141,9 @@ export async function* executeTextCompaction(options: {
     try {
       const summaryStream = options.providerRuntime.streamPreparedRequest(preparedSummaryRequest)
       for await (const event of summaryStream) {
+        // 抛出会让 for-await 关闭 provider 流，上游 HTTP 请求随之中止，不再继续计费
+        if (options.session)
+          throwIfSessionCancelled(options.session)
         if (event.type === 'text_delta')
           providerSummaryText += event.text
         if (event.type === 'tool_use_start' || event.type === 'tool_use_done')
@@ -147,6 +155,9 @@ export async function* executeTextCompaction(options: {
       }
     }
     catch (error) {
+      // 客户端中断不是 provider 失败，不能吞掉后进入下一次重试
+      if (options.session)
+        throwIfSessionCancelled(options.session)
       logger.warn({
         conversationId: options.parsed.conversationId,
         attempt: attemptIndex + 1,
@@ -182,6 +193,8 @@ export async function* executeTextCompaction(options: {
     }, '[COMPACTION] provider summary was below the detail threshold')
   }
 
+  if (options.session)
+    throwIfSessionCancelled(options.session)
   let summaryText = bestProviderSummaryText
   if (!summaryText)
     summaryText = buildLocalSummary(options.compactionPlan, qualityTargets.targetSummaryTokens)

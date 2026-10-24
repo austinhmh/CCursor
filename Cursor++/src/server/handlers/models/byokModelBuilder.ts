@@ -168,6 +168,15 @@ function buildParameterDefinitions(
     axes.push({ id: 'fast', values: ['false', 'true'] })
   }
 
+  // ── Anthropic prompt cache TTL ──
+  if (params.cacheTtl && provider.type === 'anthropic') {
+    defs.push(makeEnumParamDef('cacheTtl', 'Cache TTL', [
+      { value: '5m', displayName: '5 min' },
+      { value: '1h', displayName: '1 hour' },
+    ], 'Prompt cache lifetime. 1 hour costs more to write but survives longer pauses.'))
+    axes.push({ id: 'cacheTtl', values: ['5m', '1h'] })
+  }
+
   // ── Custom ──
   if (params.custom) {
     for (const c of params.custom) {
@@ -240,6 +249,9 @@ function buildVariantSuffix(combo: VariantCombo, providerType: ProviderType, con
   if (fast === 'true')
     segments.push('Fast')
 
+  if (combo.params.get('cacheTtl') === '1h')
+    segments.push('Cache 1h')
+
   // context: combo 有 context 轴 → 完全由选中值决定(272K 不显示, 1M 显示);
   // combo 无 context 轴 → 从 model.contextTokenLimit 兜底(≥1M 才显示)
   if (context) {
@@ -287,6 +299,10 @@ function isDefaultCombo(combo: VariantCombo, model: ProviderModel, providerType:
         break
       case 'fast':
         if (val !== String(!!model.fastMode))
+          return false
+        break
+      case 'cacheTtl':
+        if (val !== '5m')
           return false
         break
       default: {

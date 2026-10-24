@@ -11,7 +11,8 @@ import { executePreCompactHook } from './hookRuntime';
 import { persistConversationCheckpoint } from '../../database/checkpoints';
 import { logger } from '../../logger';
 import { configureAgentToolSurface, readStoredAgentPromptSurface, resolveProviderToolsForConversation } from './agentProviderRequest';
-import { executeTextCompaction } from './compactionRuntime';
+import { executeTextCompaction, type TextCompactionResult } from './compactionRuntime';
+import { isAgentRunAbortedError } from './wait';
 
 export async function* handleSummarizeAction(
     parsed: ParsedRunRequest,
@@ -59,6 +60,23 @@ export async function* handleSummarizeAction(
     });
 
     yield summaryStarted();
+    // 原历史先作为 checkpoint 发出:summarize 被中断、跳过或没有缩减时不会再有新的 checkpoint,
+    // 客户端顶层 conversationState 若停在空值,下一次发送会带空状态,整段上下文丢失。
+    yield checkpoint(
+        parsed.historyBlobIds,
+        currentTokenDetails.usedTokens,
+        currentTokenDetails.maxTokens,
+        parsed.mode,
+        undefined,
+        {
+            turnBlobIds: parsed.historyTurnBlobIds,
+            summaryArchiveIds: parsed.historySummaryArchiveIds,
+            workspaceUris: workspaceUris(parsed),
+            readPaths: parsed.readPaths,
+            modelName: route.model,
+            gitRepos: parsed.gitRepos?.map(r => ({ path: r.path, branchName: r.branchName })),
+        },
+    );
 
     if (missingHistoryBlobs > 0) {
         logger.warn({
@@ -79,21 +97,6 @@ export async function* handleSummarizeAction(
             updatedAt: Date.now(),
         });
 
-        yield checkpoint(
-            parsed.historyBlobIds,
-            currentTokenDetails.usedTokens,
-            currentTokenDetails.maxTokens,
-            parsed.mode,
-            undefined,
-            {
-                turnBlobIds: parsed.historyTurnBlobIds,
-                summaryArchiveIds: parsed.historySummaryArchiveIds,
-                workspaceUris: workspaceUris(parsed),
-                readPaths: parsed.readPaths,
-                modelName: route.model,
-                gitRepos: parsed.gitRepos?.map(r => ({ path: r.path, branchName: r.branchName })),
-            },
-        );
         yield summaryCompleted(hookMessage ?? 'Compaction deferred: conversation history is incomplete.');
         return;
     }
@@ -111,21 +114,6 @@ export async function* handleSummarizeAction(
         });
 
         yield summaryCompleted(hookMessage ?? 'Conversation already compact enough.');
-        yield checkpoint(
-            parsed.historyBlobIds,
-            currentTokenDetails.usedTokens,
-            currentTokenDetails.maxTokens,
-            parsed.mode,
-            undefined,
-            {
-                turnBlobIds: parsed.historyTurnBlobIds,
-                summaryArchiveIds: parsed.historySummaryArchiveIds,
-                workspaceUris: workspaceUris(parsed),
-                readPaths: parsed.readPaths,
-                modelName: route.model,
-                gitRepos: parsed.gitRepos?.map(r => ({ path: r.path, branchName: r.branchName })),
-            },
-        );
         return;
     }
 
@@ -161,25 +149,37 @@ export async function* handleSummarizeAction(
         },
         isSubagent: parsed.isSubagent,
         fastOverride: parsed.clientFast,
+        promptCacheTtl: parsed.clientPromptCacheTtl,
         disabledTools: toolSurface.disabledTools.size > 0 ? toolSurface.disabledTools : undefined,
         contextTokenLimitOverride: currentTokenDetails.maxTokens,
         builtinToolsOverride: toolSurface.runtimeBuiltinTools,
         providerToolsOverride: providerToolsForConversation,
     });
     let nextBlobId = 1;
-    const result = yield* executeTextCompaction({
-        parsed,
-        providerRuntime: route,
-        conversationTemplate,
-        compactionPlan,
-        previousSummaryArchiveIds: parsed.historySummaryArchiveIds,
-        turnBlobIds: parsed.historyTurnBlobIds,
-        currentUsedTokens: currentTokenDetails.usedTokens,
-        contextTokenLimit: currentTokenDetails.maxTokens,
-        readPaths: parsed.readPaths,
-        clientSupportsDynamicProfile: toolSurface.clientSupportsDynamicProfile,
-        allocateBlobId: () => nextBlobId++,
-    });
+    let result: TextCompactionResult | null;
+    try {
+        result = yield* executeTextCompaction({
+            parsed,
+            providerRuntime: route,
+            conversationTemplate,
+            compactionPlan,
+            previousSummaryArchiveIds: parsed.historySummaryArchiveIds,
+            turnBlobIds: parsed.historyTurnBlobIds,
+            currentUsedTokens: currentTokenDetails.usedTokens,
+            contextTokenLimit: currentTokenDetails.maxTokens,
+            readPaths: parsed.readPaths,
+            clientSupportsDynamicProfile: toolSurface.clientSupportsDynamicProfile,
+            allocateBlobId: () => nextBlobId++,
+            session,
+        });
+    }
+    catch (error) {
+        if (!isAgentRunAbortedError(error))
+            throw error;
+        logger.info({ conversationId: parsed.conversationId, reason: session?.cancelledReason }, '[SUMMARIZE] cancelled by client; keeping previous history');
+        yield summaryCompleted('Summarization cancelled.');
+        return;
+    }
     yield summaryCompleted(
         hookMessage
         ?? (result
