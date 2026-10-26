@@ -1,0 +1,54 @@
+installer/src/install.js
+  s_02ddeef4dd9855::t_e1f5983fd57556 85,88
+  s_02ddeef4dd9855::t_81837df80a8a97 21
+  s_02ddeef4dd9855::t_4d1addbfc7d65c 65
+  s_02ddeef4dd9855::t_35204414e7b52d 8
+Cursor++/src/server/handlers/agent/conversationRuntime.ts
+  s_66c7e41de79e75::t_8cb678547652b0 1104-1105
+  s_66c7e41de79e75::t_1a8f630db32b93 1106-1108
+Cursor++/src/server/handlers/agent/stream.ts
+  s_02ddeef4dd9855::t_80d0c011866b0d 727
+  s_02ddeef4dd9855::t_9c86327ed70695 707,711
+  s_02ddeef4dd9855::t_056d650e4ceed5 853-854
+Cursor++/src/server/handlers/llm/anthropic.ts
+  s_02ddeef4dd9855::t_282253854c3180 157-158
+  s_02ddeef4dd9855::t_01d2b526b97785 159-161
+Cursor++/src/server/handlers/llm/promptCacheExpiry.ts
+  s_02ddeef4dd9855::t_9d88bf1b678236 38-39
+  s_02ddeef4dd9855::t_5d32ecf737a46b 5-6
+  s_02ddeef4dd9855::t_ecaae0545ad5d6 30
+Cursor++/src/server/tests/stepCompletedDuration.test.ts
+  s_02ddeef4dd9855::t_bcdb5fded661e2 1-28
+installer/src/patch-turn-timing.js
+  s_02ddeef4dd9855::t_30fea55eba2af2 1-102
+installer/src/patch-turn-timing.test.js
+  s_02ddeef4dd9855::t_29845ba1cbe40f 1-49
+Cursor++/src/server/tests/anthropicUsage.test.ts
+  s_02ddeef4dd9855::t_e48b8429c1d9e2 1
+  s_02ddeef4dd9855::t_b3922d281bcb53 7
+  s_02ddeef4dd9855::t_85c5ddf52abd0f 89-161
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f9d3274f44ab0fe8e5e6a5fbb2a66c80c3633cd2",
+  "prompts": {},
+  "sessions": {
+    "s_02ddeef4dd9855": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "2fd162ab-c04c-48ce-bad8-949bf4686f70",
+        "model": "model-syr9n5"
+      },
+      "human_author": "mi <mi@miMacBook-Pro.local>"
+    },
+    "s_66c7e41de79e75": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "68d72b1d-9600-4a9b-9a3c-e8a48f8d65c0",
+        "model": "model-syr9n5"
+      },
+      "human_author": "mi <mi@miMacBook-Pro.local>"
+    }
+  }
+}
