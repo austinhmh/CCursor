@@ -3,8 +3,8 @@ import type { ParsedRunRequest } from '../handlers/agent/protocol/types'
 import type { LLMStreamEvent, LLMStreamRequest } from '../handlers/llm/types'
 import { fromBinary } from '@bufbuild/protobuf'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { UserMessageSchema } from '../gen/agent_v1_pb'
-import { resetBlobCacheForTests, warmupBlobsAsync } from '../handlers/agent/blobStore'
+import { ConversationStepSchema, UserMessageSchema } from '../gen/agent_v1_pb'
+import { getCachedBlob, resetBlobCacheForTests, warmupBlobsAsync } from '../handlers/agent/blobStore'
 import { handleConversationRun } from '../handlers/agent/conversationRuntime'
 import { extractHumanQuery, hydrateHistoryEntries } from '../handlers/agent/historyManager'
 import { emptyParsed } from '../handlers/agent/protocol/shared'
@@ -101,6 +101,16 @@ describe('conversation runtime contracts', () => {
     expect(readTurnBaseline(nextCheckpoint.turnBlobIds[0])?.userMessageBlobId).toBe(originalTurn.userMessageBlobId)
     const finalHistory = hydrateHistoryEntries(nextCheckpoint.rootBlobIds)
     expect(finalHistory.filter(entry => extractHumanQuery(entry.message) !== undefined)).toHaveLength(1)
+  })
+
+  it('records the provider call id on completed tool steps so client rehydration matches local bubbles', async () => {
+    captureRequests([toolEvents('SwitchMode', 'switch-plan', { target_mode_id: 'plan' })])
+    await run(makeParsed())
+    const turn = readTurnBaseline(storage.checkpoints.get('committed')!.turnBlobIds[0])!
+    const stepToolCallIds = turn.stepBlobIds
+      .map(stepBlobId => fromBinary(ConversationStepSchema, Buffer.from(getCachedBlob(stepBlobId)!, 'base64')).message)
+      .flatMap(stepMessage => stepMessage.case === 'toolCall' ? [stepMessage.value.toolCallId] : [])
+    expect(stepToolCallIds).toEqual(['switch-plan'])
   })
 
   it('reports the latest provider usage instead of keeping an inflated earlier value', async () => {

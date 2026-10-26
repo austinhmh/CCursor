@@ -484,9 +484,11 @@ function extractCompletedToolCall(frame: AgentServerMessage) {
   if (frame.message.case !== 'interactionUpdate')
     return undefined
   const msg = frame.message.value.message
-  if (msg.case !== 'toolCallCompleted')
+  if (msg.case !== 'toolCallCompleted' || !msg.value.toolCall)
     return undefined
-  return msg.value.toolCall
+  // 客户端出错重试 (resumeFromCheckpoint) 按 checkpoint 重建气泡, 靠 step 里的 tool_call_id 对上本地气泡;
+  // 缺省时它随机生成, 本地的 AskQuestion 对不上就被当成未完成的问卷保留, 每重试一次多出一份
+  return { ...msg.value.toolCall, toolCallId: msg.value.callId }
 }
 
 type EditStreamDiagnostics = {
