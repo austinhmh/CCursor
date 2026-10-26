@@ -1,0 +1,50 @@
+Cursor++/src/server/handlers/llm/anthropic.ts
+  s_eba0c732556e41::t_d93b0349107ebd 139-140
+  s_eba0c732556e41::t_5cb85b527900b0 71
+Cursor++/src/server/tests/anthropicUsage.test.ts
+  s_eba0c732556e41::t_304c585f3028e4 209-228
+Cursor++/src/server/handlers/llm/gemini.ts
+  s_eba0c732556e41::t_3bacac6a6b969a 87-88
+  s_eba0c732556e41::t_8015d3fbefd66c 44
+Cursor++/src/server/handlers/agent/compactionRuntime.ts
+  s_eba0c732556e41::t_1aba6c3c1971e5 6
+  s_eba0c732556e41::t_0e0d53935c2b75 141-149,151,180
+  s_eba0c732556e41::t_63ec0215c5abdc 177-179
+Cursor++/src/server/handlers/llm/providerRuntime.ts
+  s_eba0c732556e41::t_c6e6a7f0eab9a7 378-379
+  s_eba0c732556e41::t_f35f3f87e16568 98
+Cursor++/src/server/handlers/llm/openai-chat.ts
+  s_eba0c732556e41::t_cee97340ee32f0 37
+  s_eba0c732556e41::t_afea2ca2b2d1c0 79
+Cursor++/src/server/handlers/llm/types.ts
+  s_eba0c732556e41::t_24cee1b65bae02 90-96
+Cursor++/src/server/tests/compactionCancellation.test.ts
+  s_eba0c732556e41::t_e17d84ce23e00f 75-77
+  s_eba0c732556e41::t_6bdec312ad6fd4 65-74,78-120
+  s_eba0c732556e41::t_ae987d64cc70db 6
+  s_eba0c732556e41::t_82f401c8ea84b0 121
+Cursor++/src/server/handlers/llm/openai-responses.ts
+  s_eba0c732556e41::t_05d6c09e1d8301 144
+  s_eba0c732556e41::t_fb71cbb9df246a 72
+Cursor++/src/server/handlers/agent/conversationRuntime.ts
+  s_eba0c732556e41::t_0fb0ea206c70c3 919
+  s_eba0c732556e41::t_4f3b0528e0a4b2 980
+  s_eba0c732556e41::t_881e52fe6245f4 1166-1169
+  s_eba0c732556e41::t_afc5bade3be756 1170
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b32541eb05db63d02ec51170dd780657639a0184",
+  "prompts": {},
+  "sessions": {
+    "s_eba0c732556e41": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "766ae8e7-f729-41db-992e-e4de1c446628",
+        "model": "model-syr9n5"
+      },
+      "human_author": "mi <mi@miMacBook-Pro.local>"
+    }
+  }
+}
