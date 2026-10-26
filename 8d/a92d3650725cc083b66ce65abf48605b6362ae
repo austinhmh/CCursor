@@ -1,0 +1,22 @@
+Cursor++/src/server/tests/conversationContracts.test.ts
+  s_eba0c732556e41::t_6772fb7b04f3ae 6-7
+  s_eba0c732556e41::t_d624e65b9e1da7 106-115
+Cursor++/src/server/handlers/agent/conversationRuntime.ts
+  s_eba0c732556e41::t_1426eab62d5ea0 487,489-491
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8da92d3650725cc083b66ce65abf48605b6362ae",
+  "prompts": {},
+  "sessions": {
+    "s_eba0c732556e41": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "766ae8e7-f729-41db-992e-e4de1c446628",
+        "model": "model-syr9n5"
+      },
+      "human_author": "mi <mi@miMacBook-Pro.local>"
+    }
+  }
+}
