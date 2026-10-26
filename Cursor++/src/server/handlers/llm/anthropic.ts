@@ -68,7 +68,7 @@ export class AnthropicProvider implements LLMProvider {
         this.client = new Anthropic(opts);
     }
 
-    async *stream(request: LLMStreamRequest): AsyncIterable<LLMStreamEvent> {
+    async *stream(request: LLMStreamRequest, signal?: AbortSignal): AsyncIterable<LLMStreamEvent> {
         const diagnostics = createTransformDiagnostics('anthropic', request.messages.length);
         const transformed = transformMessages(request.messages, 'anthropic', diagnostics, request.model);
         if (hasTransformMutations(diagnostics)) {
@@ -136,8 +136,8 @@ export class AnthropicProvider implements LLMProvider {
         // 模型给出非法 JSON (参数里的正则、代码带了 \d、\( 这类转义) 时直接让整条流报错,
         // 这一轮输出全部作废、被客户端整轮重试。工具参数交给 conversationRuntime 解析和修正。
         const stream = betas.length > 0
-            ? await this.client.beta.messages.create({ ...params, betas } as Anthropic.Beta.Messages.MessageCreateParamsStreaming)
-            : await this.client.messages.create(params);
+            ? await this.client.beta.messages.create({ ...params, betas } as Anthropic.Beta.Messages.MessageCreateParamsStreaming, { signal })
+            : await this.client.messages.create(params, { signal });
         const contentBlocks = new Map<number, { type: string; id?: string; name?: string; signature?: string }>();
         // 与 MessageStream 的合并方式一致: message_start 给出初始用量, message_delta 里的 usage 是累计值
         const usage = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };

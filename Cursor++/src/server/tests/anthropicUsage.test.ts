@@ -206,3 +206,23 @@ it.each([0, 1, 131411, 137543, 273919])('keeps checkpoint categories consistent 
     }
   }
 })
+
+it('forwards the abort signal to the Anthropic SDK request', async () => {
+  createMessageStream.mockReset()
+  createMessageStream.mockResolvedValue((async function* () {
+    yield { type: 'message_start', message: { usage: { input_tokens: 1, output_tokens: 1 } } }
+  })())
+  const provider = new AnthropicProvider({
+    id: 'abort-signal-test',
+    name: 'Abort signal test',
+    type: 'anthropic',
+    baseUrl: 'https://example.invalid',
+    auth: { kind: 'apiKey', value: 'test-key' },
+    models: [],
+  })
+  const roundAbortController = new AbortController()
+  for await (const event of provider.stream({ model: 'claude-opus-5-5', messages: [{ role: 'user', content: 'hello' }] }, roundAbortController.signal))
+    void event
+
+  expect(createMessageStream).toHaveBeenCalledWith(expect.anything(), { signal: roundAbortController.signal })
+})

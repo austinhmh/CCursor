@@ -916,6 +916,7 @@ export async function* handleConversationRun(
     const roundAssistantBlocks: LLMContentBlock[] = []
     let currentThinking = ''
     let currentText = ''
+    const roundUpstreamAbortController = new AbortController()
 
     try {
       // dynamic namespace 模式 (Cursor 3.15.6): MCP 工具**不进** LLM 可见工具表,
@@ -976,7 +977,7 @@ export async function* handleConversationRun(
         llmVisibleMcpToolsCount: llmVisibleMcpTools.length,
       }, '[AGENT] prepared provider conversation')
 
-      const llmStream = route.streamPreparedRequest(preparedRequest)
+      const llmStream = route.streamPreparedRequest(preparedRequest, roundUpstreamAbortController.signal)
 
       const translatedFrames = translateStream(llmStream, String(++stepCounter), (event) => {
         switch (event.type) {
@@ -1161,6 +1162,11 @@ export async function* handleConversationRun(
         modelId: parsed.modelId,
         round: String(round),
       })
+    }
+    finally {
+      // provider 生成器停在 await 时, translateStream 的 iterator.return() 只会排队到上游下一个事件;
+      // 直接 abort 才能在中断后关闭上游连接。正常结束时请求已完成, abort 无副作用
+      roundUpstreamAbortController.abort()
     }
 
     if (pendingToolCalls.length === 0) {

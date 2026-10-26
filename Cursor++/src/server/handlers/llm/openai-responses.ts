@@ -69,7 +69,7 @@ export class OpenAIResponsesProvider implements LLMProvider {
     this.client = new OpenAI(opts)
   }
 
-  async *stream(request: LLMStreamRequest): AsyncIterable<LLMStreamEvent> {
+  async *stream(request: LLMStreamRequest, signal?: AbortSignal): AsyncIterable<LLMStreamEvent> {
     const observationSequence = nextObservationSequence++
     const diagnostics = createTransformDiagnostics('openai-responses', request.messages.length)
     const transformed = transformMessages(request.messages, 'openai-responses', diagnostics, request.model)
@@ -141,7 +141,7 @@ export class OpenAIResponsesProvider implements LLMProvider {
       request: structuredClone(params),
     })
 
-    const stream = await this.client.responses.create(params)
+    const stream = await this.client.responses.create(params, { signal })
 
     // 跟踪活跃的 function_call items (item_id → { callId, name, hadDeltas })
     const activeCalls = new Map<string, { callId: string, name: string, hadDeltas: boolean }>()

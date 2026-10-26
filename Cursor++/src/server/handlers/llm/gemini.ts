@@ -41,7 +41,7 @@ export class GeminiProvider implements LLMProvider {
         this.client = new GoogleGenAI(opts);
     }
 
-    async *stream(request: LLMStreamRequest): AsyncIterable<LLMStreamEvent> {
+    async *stream(request: LLMStreamRequest, signal?: AbortSignal): AsyncIterable<LLMStreamEvent> {
         const diagnostics = createTransformDiagnostics('gemini', request.messages.length);
         const transformed = transformMessages(request.messages, 'gemini', diagnostics, request.model);
         if (hasTransformMutations(diagnostics)) {
@@ -84,7 +84,8 @@ export class GeminiProvider implements LLMProvider {
         const response = await this.client.models.generateContentStream({
             model: request.model,
             contents: encoded.contents,
-            config: genConfig,
+            // abort 只断开本地连接, Gemini 服务端仍按已产生的用量计费 (SDK 注释: client-only operation)
+            config: { ...genConfig, abortSignal: signal },
         });
 
         let inputTokens = 0;

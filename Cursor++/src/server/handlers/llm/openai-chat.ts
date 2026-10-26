@@ -34,7 +34,7 @@ export class OpenAIChatProvider implements LLMProvider {
         this.client = new OpenAI(opts);
     }
 
-    async *stream(request: LLMStreamRequest): AsyncIterable<LLMStreamEvent> {
+    async *stream(request: LLMStreamRequest, signal?: AbortSignal): AsyncIterable<LLMStreamEvent> {
         const diagnostics = createTransformDiagnostics('openai-chat', request.messages.length);
         const transformed = transformMessages(request.messages, 'openai-chat', diagnostics, request.model);
         if (hasTransformMutations(diagnostics)) {
@@ -76,7 +76,7 @@ export class OpenAIChatProvider implements LLMProvider {
             inputItems: encodedMessages as unknown[],
         });
 
-        const stream = await this.client.chat.completions.create(params);
+        const stream = await this.client.chat.completions.create(params, { signal });
 
         const toolCalls = new Map<number, { id: string; name: string; args: string }>();
         let usage: { inputTokens: number; outputTokens: number; cacheReadTokens?: number } | null = null;

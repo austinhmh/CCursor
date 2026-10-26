@@ -87,6 +87,11 @@ export interface LLMStreamRequest {
 export interface LLMProvider {
   readonly name: string
 
-  /** 返回 async iterator of streaming events */
-  stream: (request: LLMStreamRequest) => AsyncIterable<LLMStreamEvent>
+  /**
+   * 返回 async iterator of streaming events
+   *
+   * signal 单独传而不放进 request: prepareCompactionRequest 会展开上一轮的 request 作为模板,
+   * 放进 request 会让压缩请求继承上一轮已 abort 的 signal。
+   */
+  stream: (request: LLMStreamRequest, signal?: AbortSignal) => AsyncIterable<LLMStreamEvent>
 }

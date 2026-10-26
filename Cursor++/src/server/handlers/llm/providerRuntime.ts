@@ -95,7 +95,7 @@ export interface ProviderRuntime {
         summaryInstruction: string;
         conversationTemplate: PreparedProviderRequest;
     }): PreparedProviderRequest;
-    streamPreparedRequest(preparedRequest: PreparedProviderRequest): AsyncIterable<import('./types').LLMStreamEvent>;
+    streamPreparedRequest(preparedRequest: PreparedProviderRequest, signal?: AbortSignal): AsyncIterable<import('./types').LLMStreamEvent>;
     /** 模型配置的最大输出 token 数 */
     maxOutputTokens: number;
     listRuntimeTools(extraTools?: LLMTool[], mode?: string, isSubagent?: boolean, disabledTools?: Set<string>, builtinToolsOverride?: LLMTool[]): LLMTool[];
@@ -375,8 +375,8 @@ export function resolveProviderRuntime(modelId: string): ProviderRuntime {
                 },
             };
         },
-        streamPreparedRequest(preparedRequest): AsyncIterable<import('./types').LLMStreamEvent> {
-            return provider.stream(preparedRequest.request);
+        streamPreparedRequest(preparedRequest, signal): AsyncIterable<import('./types').LLMStreamEvent> {
+            return provider.stream(preparedRequest.request, signal);
         },
         listRuntimeTools,
         createRoundContext(): ProviderRoundContext {

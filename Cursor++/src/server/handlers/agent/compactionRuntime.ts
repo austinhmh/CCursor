@@ -3,7 +3,7 @@ import type { PreparedProviderRequest, ProviderRuntime } from '../llm/providerRu
 import type { LLMMessage } from '../llm/types'
 import { workspaceUris, type ParsedRunRequest } from './protocol'
 import type { CompactionPlan } from './compactionStrategy'
-import type { AgentSession } from './session'
+import { isSessionCancelled, type AgentSession } from './session'
 import { throwIfSessionCancelled } from './wait'
 import { persistBlob } from '../../database/blobs'
 import { persistConversationCheckpoint } from '../../database/checkpoints'
@@ -138,8 +138,17 @@ export async function* executeTextCompaction(options: {
     let providerSummaryText = ''
     let providerAttemptHadToolCall = false
     let lastHeartbeatTime = Date.now()
+    const summaryUpstreamAbortController = new AbortController()
+    // 这里直接 for-await provider 流, 没有心跳唤醒循环: 上游静默时收到 cancelAction,
+    // 要等下一个事件才会走到下面的取消检查, 所以由监听器在中断到达时立即关闭上游。
+    // 监听器每来一条上行消息都会触发, 只在 cancelAction 已记录时 abort
+    const abortSummaryOnCancel = (): void => {
+      if (options.session && isSessionCancelled(options.session))
+        summaryUpstreamAbortController.abort()
+    }
+    options.session?.listeners.add(abortSummaryOnCancel)
     try {
-      const summaryStream = options.providerRuntime.streamPreparedRequest(preparedSummaryRequest)
+      const summaryStream = options.providerRuntime.streamPreparedRequest(preparedSummaryRequest, summaryUpstreamAbortController.signal)
       for await (const event of summaryStream) {
         // 抛出会让 for-await 关闭 provider 流，上游 HTTP 请求随之中止，不再继续计费
         if (options.session)
@@ -164,6 +173,10 @@ export async function* executeTextCompaction(options: {
         error: error instanceof Error ? error.message : String(error),
       }, '[COMPACTION] provider summary attempt failed')
       continue
+    }
+    finally {
+      options.session?.listeners.delete(abortSummaryOnCancel)
+      summaryUpstreamAbortController.abort()
     }
 
     if (providerAttemptHadToolCall) {
