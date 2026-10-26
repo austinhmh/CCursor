@@ -2,8 +2,8 @@
  * Anthropic prompt cache 过期时间估算 — 供输入框里的倒计时使用。
  *
  * Anthropic 每次读或写缓存都会让断点重新计时，所以过期时间取最近一次
- * 命中缓存的请求的开始时间 + TTL。开始时间早于服务端真正处理前缀的时刻，
- * 估算结果只会偏短，不会让用户误以为缓存还在。
+ * 读写缓存的请求的 message_start 到达时刻 + TTL。读写在服务端开始输出前完成，
+ * 这个时刻最接近真实刷新点，误差是网络往返和预填充耗时。
  *
  * 按 conversationId 记录：renderer 用输入框所在会话的 data-composer-id / data-glass-agent-id 取对应会话。
  */
@@ -27,7 +27,7 @@ export function recordPromptCacheRefresh(
   conversationId: string | undefined,
   model: string,
   ttlSeconds: number,
-  requestStartedAt: number,
+  refreshedAt: number,
 ): void {
   if (!conversationId)
     return
@@ -35,8 +35,8 @@ export function recordPromptCacheRefresh(
     conversationId,
     model,
     ttlSeconds,
-    refreshedAt: requestStartedAt,
-    expiresAt: requestStartedAt + ttlSeconds * 1000,
+    refreshedAt,
+    expiresAt: refreshedAt + ttlSeconds * 1000,
   }
   // 重新插入让 Map 的迭代顺序保持“最近刷新在后”，超限时淘汰最久未刷新的会话
   latestExpiryByConversation.delete(conversationId)

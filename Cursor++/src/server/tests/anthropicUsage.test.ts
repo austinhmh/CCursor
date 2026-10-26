@@ -1,8 +1,10 @@
+import type { PromptCacheExpiry } from '../handlers/llm/promptCacheExpiry'
 import type { LLMStreamEvent } from '../handlers/llm/types'
 import { expect, it, vi } from 'vitest'
 import { checkpoint } from '../handlers/agent/stream'
 import { estimateContextTokens } from '../handlers/agent/usage'
 import { AnthropicProvider } from '../handlers/llm/anthropic'
+import { onPromptCacheRefresh } from '../handlers/llm/promptCacheExpiry'
 
 const { createMessageStream } = vi.hoisted(() => ({ createMessageStream: vi.fn() }))
 
@@ -82,6 +84,79 @@ it.each(usageCases)('normalizes Anthropic $name without counting caches twice', 
     cacheWriteTokens: usage.cache_creation_input_tokens || undefined,
   })
   expect(estimateContextTokens(doneEvent.usage)).toBe(expectedInputTokens + usage.output_tokens)
+})
+
+it('publishes the prompt cache refresh at message_start instead of after the stream ends', async () => {
+  const refreshedExpiries: PromptCacheExpiry[] = []
+  const stopListening = onPromptCacheRefresh(expiry => refreshedExpiries.push(expiry))
+  let refreshesBeforeStreamEnd = 0
+  createMessageStream.mockReset()
+  createMessageStream.mockResolvedValue((async function* () {
+    yield { type: 'message_start', message: { usage: { input_tokens: 2, output_tokens: 1, cache_read_input_tokens: 264191 } } }
+    // provider 处理完 message_start 才会拉下一个事件, 此时推送应已发生
+    refreshesBeforeStreamEnd = refreshedExpiries.length
+    yield { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 300 } }
+  })())
+
+  const provider = new AnthropicProvider({
+    id: 'usage-test',
+    name: 'Usage test',
+    type: 'anthropic',
+    baseUrl: 'https://example.invalid',
+    auth: { kind: 'apiKey', value: 'test-key' },
+    models: [],
+  })
+  const streamStartedAt = Date.now()
+  const events: LLMStreamEvent[] = []
+  for await (const event of provider.stream({
+    model: 'claude-opus-5-5',
+    messages: [{ role: 'user', content: 'hello' }],
+    conversationId: 'conversation-a',
+    anthropicCacheTtl: '1h',
+  })) {
+    events.push(event)
+  }
+  stopListening()
+
+  expect(events[events.length - 1]?.type).toBe('done')
+  expect(refreshesBeforeStreamEnd).toBe(1)
+  expect(refreshedExpiries).toEqual([
+    expect.objectContaining({ conversationId: 'conversation-a', ttlSeconds: 3600 }),
+  ])
+  expect(refreshedExpiries.every(expiry => expiry.refreshedAt >= streamStartedAt && expiry.expiresAt - expiry.refreshedAt === 3_600_000)).toBe(true)
+})
+
+it('records the refresh after the stream when cache usage only arrives in message_delta', async () => {
+  const refreshedExpiries: PromptCacheExpiry[] = []
+  const stopListening = onPromptCacheRefresh(expiry => refreshedExpiries.push(expiry))
+  createMessageStream.mockReset()
+  createMessageStream.mockResolvedValue((async function* () {
+    yield { type: 'message_start', message: { usage: { input_tokens: 2, output_tokens: 1 } } }
+    yield { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 300, cache_creation_input_tokens: 8682 } }
+  })())
+
+  const provider = new AnthropicProvider({
+    id: 'usage-test',
+    name: 'Usage test',
+    type: 'anthropic',
+    baseUrl: 'https://example.invalid',
+    auth: { kind: 'apiKey', value: 'test-key' },
+    models: [],
+  })
+  const events: LLMStreamEvent[] = []
+  for await (const event of provider.stream({
+    model: 'claude-opus-5-5',
+    messages: [{ role: 'user', content: 'hello' }],
+    conversationId: 'conversation-b',
+  })) {
+    events.push(event)
+  }
+  stopListening()
+
+  expect(events[events.length - 1]?.type).toBe('done')
+  expect(refreshedExpiries).toEqual([
+    expect.objectContaining({ conversationId: 'conversation-b', ttlSeconds: 300 }),
+  ])
 })
 
 it.each([0, 1, 131411, 137543, 273919])('keeps checkpoint categories consistent with %i used tokens', (usedTokens) => {

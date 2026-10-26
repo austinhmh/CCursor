@@ -103,6 +103,15 @@ describe('conversation runtime contracts', () => {
     expect(finalHistory.filter(entry => extractHumanQuery(entry.message) !== undefined)).toHaveLength(1)
   })
 
+  it('reports the latest provider usage instead of keeping an inflated earlier value', async () => {
+    const inflatedUsageRound = toolEvents('SwitchMode', 'switch-plan', { target_mode_id: 'plan' })
+    inflatedUsageRound[inflatedUsageRound.length - 1] = { type: 'done', stopReason: 'tool_use', usage: { inputTokens: 50000, outputTokens: 5 } }
+    captureRequests([inflatedUsageRound])
+    await run({ ...makeParsed(), historyTokenDetails: { usedTokens: 60000, maxTokens: 128000 } })
+    expect(storage.checkpoints.get('draft')?.tokenDetails.usedTokens).toBe(50005)
+    expect(storage.checkpoints.get('committed')?.tokenDetails.usedTokens).toBeLessThan(50005)
+  })
+
   it('creates ordinary and binary users together for an empty resume with a real query', async () => {
     captureRequests([])
     await run({ ...makeParsed(), isResume: true })

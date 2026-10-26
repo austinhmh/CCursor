@@ -131,7 +131,7 @@ export class AnthropicProvider implements LLMProvider {
         if (request.anthropicBetas)
             betas.push(...request.anthropicBetas.filter(b => !betas.includes(b)));
 
-        const requestStartedAt = Date.now();
+        const promptCacheTtlSeconds = request.anthropicCacheTtl === '1h' ? 3600 : 300;
         // 用原始事件流而不是 messages.stream(): 后者的 MessageStream 会自己拼接并解析工具参数,
         // 模型给出非法 JSON (参数里的正则、代码带了 \d、\( 这类转义) 时直接让整条流报错,
         // 这一轮输出全部作废、被客户端整轮重试。工具参数交给 conversationRuntime 解析和修正。
@@ -141,18 +141,24 @@ export class AnthropicProvider implements LLMProvider {
         const contentBlocks = new Map<number, { type: string; id?: string; name?: string; signature?: string }>();
         // 与 MessageStream 的合并方式一致: message_start 给出初始用量, message_delta 里的 usage 是累计值
         const usage = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
-        let messageStarted = false;
+        let messageStartedAt: number | undefined;
+        let promptCacheRefreshRecorded = false;
         let stopReason: string | null = null;
 
         for await (const event of stream) {
             switch (event.type) {
                 case 'message_start': {
-                    messageStarted = true;
+                    messageStartedAt = Date.now();
                     const startUsage = event.message.usage;
                     usage.input_tokens = startUsage.input_tokens;
                     usage.output_tokens = startUsage.output_tokens;
                     usage.cache_read_input_tokens = startUsage.cache_read_input_tokens ?? 0;
                     usage.cache_creation_input_tokens = startUsage.cache_creation_input_tokens ?? 0;
+                    // 缓存读写在服务端开始输出前就已完成并重新计时, 此刻立即推送, 不等长思考或长输出结束
+                    if (usage.cache_read_input_tokens || usage.cache_creation_input_tokens) {
+                        recordPromptCacheRefresh(request.conversationId, request.model, promptCacheTtlSeconds, messageStartedAt);
+                        promptCacheRefreshRecorded = true;
+                    }
                     break;
                 }
                 case 'message_delta': {
@@ -208,7 +214,7 @@ export class AnthropicProvider implements LLMProvider {
             }
         }
 
-        if (!messageStarted) {
+        if (messageStartedAt === undefined) {
             throw new Error('Anthropic stream ended without a message_start event');
         }
         const cacheRead = usage.cache_read_input_tokens;
@@ -222,7 +228,9 @@ export class AnthropicProvider implements LLMProvider {
                 input: usage.input_tokens,
                 totalInputTokens, // Preserve raw input alongside the normalized total.
             }, '[ANTHROPIC] prompt cache');
-            recordPromptCacheRefresh(request.conversationId, request.model, request.anthropicCacheTtl === '1h' ? 3600 : 300, requestStartedAt);
+            // 部分兼容网关只在 message_delta 里给缓存用量, 只能在流结束后补记; 刷新点仍取 message_start 到达时刻
+            if (!promptCacheRefreshRecorded)
+                recordPromptCacheRefresh(request.conversationId, request.model, promptCacheTtlSeconds, messageStartedAt);
         }
         yield {
             type: 'done',

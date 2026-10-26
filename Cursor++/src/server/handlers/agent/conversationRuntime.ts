@@ -600,6 +600,8 @@ export async function* handleConversationRun(
   parsed: ParsedRunRequest,
   session: AgentSession | null,
 ): AsyncIterable<AgentServerMessage> {
+  // 客户端把 stepCompleted 的时长当作整轮已工作时长, 每轮都从这里累计
+  const runStartedAt = Date.now()
   const route = resolveProviderRuntime(parsed.modelId)
   const requestedContextTokenLimit = parsed.contextTokenLimit
   if (parsed.contextTokenLimit === undefined) {
@@ -1099,7 +1101,11 @@ export async function* handleConversationRun(
               currentText,
             }))
             Object.assign(usageTotals, addUsage(usageTotals, event.usage))
-            usedTokensEstimate = Math.max(usedTokensEstimate, estimateContextTokens(event.usage))
+            // 上下文占用以最新一轮的真实用量为准: 中转网关重试时可能把多次请求的用量累加后返回,
+            // 取 max 会让这种虚高值连同客户端回传的 tokenDetails 一直保留; provider 没返回输入用量时才沿用已有估算
+            usedTokensEstimate = event.usage.inputTokens > 0
+              ? estimateContextTokens(event.usage)
+              : Math.max(usedTokensEstimate, estimateContextTokens(event.usage))
             if (route.providerName === 'openai-responses') {
               const warmupDelayMs = calculateLargePromptCacheWarmupDelayMs(
                 event.usage.inputTokens,
@@ -1113,7 +1119,7 @@ export async function* handleConversationRun(
       }, undefined, (event) => {
         if (event.type === 'tool_use_start')
           return `${parsed.conversationId}-${round}-${event.id.slice(-4)}`
-      })
+      }, runStartedAt)
 
       for await (const frame of translatedFrames) {
         // LLM 流是一轮里最长的一段停留,中断多半落在这里。逐帧检查把中断

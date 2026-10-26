@@ -704,10 +704,11 @@ export async function* translateStream(
   onEvent?: (event: LLMStreamEvent) => AgentServerMessage | AgentServerMessage[] | void,
   keepAliveMs = AGENT_HEARTBEAT_INTERVAL_MS,
   resolveToolModelCallId?: (event: LLMStreamEvent, defaultModelCallId: string) => string | undefined,
+  stepDurationStartedAt?: number,
 ): AsyncIterable<AgentServerMessage> {
   const iterator = events[Symbol.asyncIterator]()
   try {
-    yield* translateEvents(iterator, stepId, onEvent, keepAliveMs, resolveToolModelCallId)
+    yield* translateEvents(iterator, stepId, onEvent, keepAliveMs, resolveToolModelCallId, stepDurationStartedAt)
   }
   finally {
     // 上游靠手动 next() 驱动, 消费方提前结束 (客户端中断、下游抛错) 时没人替它调 return:
@@ -723,6 +724,7 @@ async function* translateEvents(
   onEvent: ((event: LLMStreamEvent) => AgentServerMessage | AgentServerMessage[] | void) | undefined,
   keepAliveMs: number,
   resolveToolModelCallId: ((event: LLMStreamEvent, defaultModelCallId: string) => string | undefined) | undefined,
+  stepDurationStartedAt: number | undefined,
 ): AsyncIterable<AgentServerMessage> {
   const startTime = Date.now()
   let thinkingStartTime = startTime
@@ -848,7 +850,8 @@ async function* translateEvents(
         break
 
       case 'done': {
-        yield stepCompleted(stepId, Date.now() - startTime)
+        // 客户端把 stepDurationMs 记为整轮的 turnDurationMs (状态条 Worked for), 调用方给了 run 起点就从 run 起点累计
+        yield stepCompleted(stepId, Date.now() - (stepDurationStartedAt ?? startTime))
 
         // tool_use 时不发 turnEnded — 后续还有 tool call loop
         // 只有 end_turn 时才发 turnEnded 表示本轮完成

@@ -5,7 +5,7 @@
  *   0. 定位 Cursor 安装目录 + 预检
  *   1. 释放默认配置到 ~/.ccursor/
  *   2. 安装扩展到 extensions/cursor2plus/
- *   3. 注入 renderer hook + 关闭空闲扩展进程回收 (workbench.js)
+ *   3. 注入 renderer hook + 关闭空闲扩展进程回收 + 转录区 Worked for 整轮计时 (workbench.js)
  *   4. 注入 always-local 拦截 + 签名绕过 + 优先加载 (extensionHostProcess.js)
  *   5. 注入 cursor-agent-host 独立 HTTP/1.1 transport 拦截并禁用 WebSocket
  *   6. Cursor 3.9+ always-local singleton BYOK router + HTTP/1.1 proxy 修补
@@ -18,6 +18,7 @@ import { installExtension, isExtensionInstalled } from './extension-embed.js';
 import { hasBackup } from './backup.js';
 import { isInjectPatched, patchInject, refreshInjectPayload } from './patch-inject.js';
 import { patchIdleKiller } from './patch-idle-killer.js';
+import { patchTurnWorkTiming } from './patch-turn-timing.js';
 import { inspectAlwaysLocalPatch, patchAlwaysLocal } from './patch-always-local.js';
 import { getAgentHostBackupTargets, isAgentHostPatched, patchAgentHost } from './patch-agent-host.js';
 import { patchKatex } from './patch-katex.js';
@@ -61,6 +62,7 @@ export async function install() {
     refreshInjectPayload(paths, info);
     // 后加的补丁不计入上面的完整安装判定, 否则已安装的环境会被带去完整重装
     patchIdleKiller(paths, info);
+    patchTurnWorkTiming(paths, info);
     ok('Already fully installed');
     info('To reinstall, run "ccursor uninstall" first');
     return;
@@ -80,9 +82,10 @@ export async function install() {
   // 2. 安装扩展
   installExtension(paths, info);
 
-  // 3. Inject renderer hook + disable idle extension host stop
+  // 3. Inject renderer hook + disable idle extension host stop + whole-turn Worked for
   patchInject(paths, info);
   patchIdleKiller(paths, info);
+  patchTurnWorkTiming(paths, info);
 
   // 4. Always-local + sig bypass
   patchAlwaysLocal(paths, info);
