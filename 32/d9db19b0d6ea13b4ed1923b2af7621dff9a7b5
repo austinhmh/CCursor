@@ -1,0 +1,66 @@
+installer/src/agent-websocket-guard.test.js
+  s_5d4890c395e8ec::t_d15dc1d90c1f2a 1-26
+  s_5d4890c395e8ec::t_aad6602a1aa668 37
+  s_5d4890c395e8ec::t_dde40b104f8338 27-36,38-47
+installer/src/node-http11-router.js
+  s_5d4890c395e8ec::t_ba908dd892004e 134
+  s_5d4890c395e8ec::t_c67450f83eb9c6 102-131
+  s_5d4890c395e8ec::t_25f12d6295dfd1 141,147,162,164-165
+  s_8d8df07b5b8198::t_4e1cddc2d77af6 166
+  s_8d8df07b5b8198::t_a9813bd96df04d 21-23
+  s_8d8df07b5b8198::t_fa27bebf144448 148,160-161,163
+  s_5d4890c395e8ec::t_2eeb524dfe2927 2-6
+installer/src/agent-websocket-guard.js
+  s_5d4890c395e8ec::t_d94dbb01ffc349 22-42,48-52
+installer/src/agent-turn-route-guard.test.js
+  s_8d8df07b5b8198::t_786d1040dffab8 39-40
+  s_8d8df07b5b8198::t_0783d3ac4601ac 1-38,41-56
+installer/src/patch-always-local.js
+  s_5d4890c395e8ec::t_f465cad97bc917 9
+  s_8d8df07b5b8198::t_b363950d3a6568 24
+  s_8d8df07b5b8198::t_bfde88646a57dc 26-27
+  s_5d4890c395e8ec::t_c2bff81d366456 28-34,37
+  s_5d4890c395e8ec::t_6ffcab139ee977 106-109
+  s_5d4890c395e8ec::t_89277d8db8dbbf 105
+installer/src/status.js
+  s_5d4890c395e8ec::t_8d666d7b48dd91 81
+  s_5d4890c395e8ec::t_31b8ab2e5aa13c 63
+installer/src/node-http11-router.test.js
+  s_5d4890c395e8ec::t_3917d909e5252e 7
+  s_8d8df07b5b8198::t_1d3a2821ac0173 67,69-72
+  s_5d4890c395e8ec::t_5d497717166ed0 1-6,8-22,25-43,45-66,68,73-81,83-84,113-162
+  s_5d4890c395e8ec::t_11f7219f6b82d1 88-89,91-93,95,111-112
+  s_5d4890c395e8ec::t_2d0e83194ae0d2 44
+  s_8d8df07b5b8198::t_f141d2466e26d3 82,85-87,90,94,96-110
+  s_8d8df07b5b8198::t_3a308568dc0c3a 23-24
+installer/src/patch-agent-host.js
+  s_5d4890c395e8ec::t_e71282c69043d3 6-8
+  s_5d4890c395e8ec::t_b8aa0214f092d2 100-101
+  s_5d4890c395e8ec::t_cda6d6424534dc 123-126
+  s_5d4890c395e8ec::t_9faced245eefe4 16
+  s_8d8df07b5b8198::t_815458936cdfed 122
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "32d9db19b0d6ea13b4ed1923b2af7621dff9a7b5",
+  "prompts": {},
+  "sessions": {
+    "s_5d4890c395e8ec": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "b1ec9106-fff0-44ee-87c4-43ad95178333",
+        "model": "grok-4.7"
+      },
+      "human_author": null
+    },
+    "s_8d8df07b5b8198": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "d32024b6-c942-450b-bd84-ca4375a6d2b7",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "mi <mi@miMacBook-Pro.local>"
+    }
+  }
+}
