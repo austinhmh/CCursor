@@ -6,12 +6,15 @@
  *   - true  → extension-host 实现: 由 cursor-agent-host 扩展执行 turn
  *   - false → legacy 实现: 经本地 cursor-always-local 发出 RunSSE (Cursor++ 可拦截)
  * 开关与 cursor-agent-host 扩展同在 3.13.25 引入; gate 内置默认 false, 由服务端 Statsig 灰度开启 (3.23 前后)。
+ * 3.32.10 起字段改名为 _topologyEnabled, 远端工作区策略移到 isCursorAgentHostEnabled() 里判断。
  *
  * 远端工作区 (Remote-SSH / WSL / Dev Container) 的问题 (PR #33):
  *   cursor-agent-host 未声明 extensionKind → 默认 workspace → 在远端扩展宿主运行。
  *   installer 只能修补本地 app, 远端 ~/.cursor-server 里的 agent host 不经任何 BYOK 路由,
  *   且远端的 127.0.0.1 也不是本机 BYOK server —— BYOK 模型名被直发官方, 返回
- *   ERROR_BAD_MODEL_NAME。拓扑为 false 时 Cursor 直接不启动 cursor-agent-host 扩展
+ *   ERROR_BAD_MODEL_NAME。3.32.10 的远端 agent host 走 local loop 时会经本地客户端转发
+ *   RunInference: BidiAppend 命中白名单到达 BYOK server, 但不是 AgentClientMessage, 返回 400。
+ *   拓扑为 false 时 Cursor 直接不启动 cursor-agent-host 扩展
  *   (扩展过滤器 cursorAgentHostEnabled), turn 回到本地 legacy 链路。
  *
  * 改写: 把赋值右侧交给 hook payload 的 __byokAgentHostTopology 决定 (见 patch-inject.js),
@@ -30,7 +33,11 @@
 import * as acorn from 'acorn';
 
 export const TOPOLOGY_MARKER = '__byokAgentHostTopology';
-const ASSIGN_NEEDLE = 'this._agentHostEnabled=';
+const ASSIGN_PATTERN = 'this\\._(?:agentHostEnabled|topologyEnabled)=';
+const ASSIGN_RE = new RegExp(`${ASSIGN_PATTERN}(?!=)`, 'g');
+const GUARDED_RE = new RegExp(`${ASSIGN_PATTERN}\\(/\\*${TOPOLOGY_MARKER}\\*/`);
+// 服务的日志前缀。字段名会随版本变, 有服务却找不到赋值点时必须报错, 不能当作 pre-3.13 跳过。
+const SERVICE_FINGERPRINT = '[CursorAgentHostEnablementService]';
 
 function parseExpressionAt(source, offset, label, preserveParens = false) {
   try {
@@ -45,24 +52,26 @@ function parseExpressionAt(source, offset, label, preserveParens = false) {
 
 /** 该 bundle 是否带拓扑开关 (pre-3.13 无) */
 export function hasAgentHostTopology(source) {
-  return source.includes(ASSIGN_NEEDLE);
+  return source.includes(SERVICE_FINGERPRINT) || source.search(ASSIGN_RE) !== -1;
 }
 
 export function isAgentHostTopologyGuarded(source) {
-  return source.includes(`${ASSIGN_NEEDLE}(/*${TOPOLOGY_MARKER}*/`);
+  return GUARDED_RE.test(source);
 }
 
 /**
- * 定位唯一赋值点的 RHS。多处赋值 / RHS 形态异常 → 抛错 (fail closed: 版本改写了判定, 需要更新 installer)。
+ * 定位唯一赋值点的 RHS。找不到 / 多处赋值 / RHS 形态异常 → 抛错 (fail closed: 版本改写了判定, 需要更新 installer)。
  * @returns {{ start: number, end: number, rhs: string }}
  */
 export function locateTopologyRhs(source, label) {
-  const at = source.indexOf(ASSIGN_NEEDLE);
-  if (at === -1) throw new Error(`${label}: agent host topology assignment not found`);
-  if (source.indexOf(ASSIGN_NEEDLE, at + ASSIGN_NEEDLE.length) !== -1) {
+  const assignments = [...source.matchAll(ASSIGN_RE)];
+  if (assignments.length === 0) {
+    throw new Error(`${label}: agent host topology assignment not found (shape changed; installer needs update)`);
+  }
+  if (assignments.length > 1) {
     throw new Error(`${label}: multiple agent host topology assignments (shape changed; installer needs update)`);
   }
-  const start = at + ASSIGN_NEEDLE.length;
+  const start = assignments[0].index + assignments[0][0].length;
   const node = parseExpressionAt(source, start, label);
   const rhs = source.slice(start, node.end);
   // 压缩产物里 RHS 是几个局部变量的布尔组合; 过长或跨行说明定位偏了, 宁可不改
