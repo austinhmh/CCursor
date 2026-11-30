@@ -1,0 +1,124 @@
+Cursor++/src/server/tests/subagentSettings.test.ts
+  s_4d14b2eb214fdb::t_1e1a4e54674b9f 7
+  s_4d14b2eb214fdb::t_94cc0c086cf5de 12
+  s_4d14b2eb214fdb::t_4d68a3513cba35 140-150
+  s_8d8df07b5b8198::t_aa555f176e89b5 151-152
+Cursor++/src/server/handlers/llm/anthropic.ts
+  s_4d14b2eb214fdb::t_75f4d19a613e85 246-285
+  s_4d14b2eb214fdb::t_5ce520c671545a 23
+  s_8d8df07b5b8198::t_3231ab6e618df9 286-287
+Cursor++/src/server/handlers/llm/types.ts
+  s_4d14b2eb214fdb::t_00423be3b1b7d3 86-100,112-114
+Cursor++/src/server/config/subagentModelStore.ts
+  s_4d14b2eb214fdb::t_c3c66e7feed1ad 52-53
+  s_4d14b2eb214fdb::t_c2e299341a78e1 3
+Cursor++/src/shared/subagentConfig.ts
+  s_4d14b2eb214fdb::t_684b16738661b8 5-6,19
+  s_4d14b2eb214fdb::t_e0e7512150066c 78-79
+  s_4d14b2eb214fdb::t_af20bc3196ed80 59
+Cursor++/src/ui/components/subagents.tsx
+  s_4d14b2eb214fdb::t_e65744e948f9ba 54
+  s_4d14b2eb214fdb::t_bc07db26b8b1e8 23,25-28,31,36
+  s_4d14b2eb214fdb::t_ae863be28cc1a6 1-2,11
+  s_4d14b2eb214fdb::t_3e0ff7eab89ce9 45
+Cursor++/src/server/tests/autoSummarize.test.ts
+  s_70e92b256706ba::t_500753387a42fc 95-102
+Cursor++/src/server/handlers/agent/agentOrchestrator.ts
+  s_04b54d21567389::t_b8b5381fa04adf 201
+  s_04b54d21567389::t_7673532ca15caa 13
+Cursor++/src/server/tests/subagentPanel.test.ts
+  s_4d14b2eb214fdb::t_f597d0bd8103ff 2
+  s_4d14b2eb214fdb::t_84ed7b8339ebb4 43
+  s_4d14b2eb214fdb::t_6ea171b8950595 61-84
+  s_8d8df07b5b8198::t_9e95f8e9c042fb 85-86
+Cursor++/src/server/handlers/agent/planModelContinuity.ts
+  s_04b54d21567389::t_edbc98c319522a 44-68
+  s_04b54d21567389::t_4f71216fc0d21d 28
+  s_04b54d21567389::t_1e3c6e14c5c7f0 77
+  s_04b54d21567389::t_10fc6ad64ade39 9,11-15
+Cursor++/src/server/tests/toolResultIntegrity.test.ts
+  s_04b54d21567389::t_da3e7777f85849 78,81-95
+Cursor++/src/server/handlers/agent/subagentModelSelection.ts
+  s_4d14b2eb214fdb::t_d1444e12c16d31 1-2
+  s_4d14b2eb214fdb::t_d3184963e8345c 35-55
+Cursor++/src/server/tests/modelWebSearch.test.ts
+  s_4d14b2eb214fdb::t_c017320e6e4732 1-154
+Cursor++/src/server/handlers/agent/usage.ts
+  s_70e92b256706ba::t_0221f9805f76de 53,61-62,64-69,73,78-80
+Cursor++/src/server/handlers/llm/gemini.ts
+  s_4d14b2eb214fdb::t_70ebbdb21ff961 10
+  s_4d14b2eb214fdb::t_4ec018f063cb19 148-173
+  s_8d8df07b5b8198::t_4bc422242f8fb2 174
+Cursor++/src/server/handlers/agent/execRuntime.ts
+  s_04b54d21567389::t_12f582229df3ce 22-23
+  s_04b54d21567389::t_0a7ff19ca94624 163-164,169,174-177
+  s_04b54d21567389::t_2736976c62576c 189-191
+  s_8d8df07b5b8198::t_8cb5fbd21ef86a 178
+Cursor++/src/server/handlers/llm/openai-responses.ts
+  s_4d14b2eb214fdb::t_840e8174d99085 270-295
+  s_4d14b2eb214fdb::t_2bc6eca693a73a 24
+  s_8d8df07b5b8198::t_445bbd40b918c5 296
+Cursor++/src/ui/webview/subagents.ts
+  s_4d14b2eb214fdb::t_97ade6a0f77186 108-109,112,116,121-123,129-135
+  s_4d14b2eb214fdb::t_db5ee131431862 3,5,9
+  s_4d14b2eb214fdb::t_172961f7ee9962 56-57,60-62,66-69
+Cursor++/src/server/handlers/agent/toolRuntime.ts
+  s_4d14b2eb214fdb::t_7f4828682d9785 587,591-593
+Cursor++/src/server/handlers/agent/toolkit/results/shellToolResults.ts
+  s_04b54d21567389::t_09b20675303545 135
+  s_04b54d21567389::t_18cb707d448dea 37
+Cursor++/src/server/tests/planModelContinuity.test.ts
+  s_04b54d21567389::t_a319af7d178672 2
+  s_04b54d21567389::t_5f36805d2cc634 68-87
+  s_8d8df07b5b8198::t_6d08447f0eb539 88
+Cursor++/src/server/handlers/agent/web.ts
+  s_4d14b2eb214fdb::t_bba0d8c1745b76 377,379-388,391-393
+  s_4d14b2eb214fdb::t_39615ad78e1e4c 224
+  s_4d14b2eb214fdb::t_439ae95c0238eb 4-5
+  s_4d14b2eb214fdb::t_f0f2341165651d 418-419
+  s_8d8df07b5b8198::t_d67b12cffab507 394
+Cursor++/src/server/handlers/llm/providerRuntime.ts
+  s_4d14b2eb214fdb::t_d96cce5c813566 183-207
+  s_4d14b2eb214fdb::t_2c0ebb56551e2e 2-3
+  s_8d8df07b5b8198::t_a080bae5192fac 208-209
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d801206033ad1f05628c9c48cac7ce90cf273d82",
+  "prompts": {},
+  "sessions": {
+    "s_04b54d21567389": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "ff28f6f9-a477-4e21-a973-3f5819f2d54d",
+        "model": "model-syr9n5"
+      },
+      "human_author": null
+    },
+    "s_4d14b2eb214fdb": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "7419c61f-2f57-47da-a1f8-3789e6367d58",
+        "model": "model-syr9n5"
+      },
+      "human_author": null
+    },
+    "s_70e92b256706ba": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "c5b921c5-9ad9-4412-ac2b-fc458ad862e5",
+        "model": "model-syr9n5"
+      },
+      "human_author": null
+    },
+    "s_8d8df07b5b8198": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "d32024b6-c942-450b-bd84-ca4375a6d2b7",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "mi <mi@miMacBook-Pro.local>"
+    }
+  }
+}
