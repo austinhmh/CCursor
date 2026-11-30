@@ -1,5 +1,6 @@
 import type { IdeFile, ParsedCursorRule, ParsedRunRequest, StablePromptContext } from './types'
 import { listKnowledgeItems } from '../../../config/knowledgeBaseStore'
+import { resolveRequestedModelId } from '../../models/requestedModelId'
 import { logger } from '../../../logger'
 import { blobIdFromWireBytes } from '../blob'
 import { getCachedBlob } from '../blobStore'
@@ -811,7 +812,15 @@ export function parseRunRequest(
 
   // 解析 RequestedModel.parameters[] — 客户端 Edit 面板选中的参数值
   const requestedParams = (requestedModel?.parameters as Array<{ id: string, value: string }>) ?? []
-  const modelId = (requestedModel?.modelId as string) || (modelDetails?.modelId as string) || ''
+
+  // 客户端可能只给占位名 ("default" / "auto" / 空) —— 例如 Auto 视图下的旧会话,
+  // 或 Agent Window 新建会话还没落成具体 id。BYOK 没有服务端路由层,
+  // 必须在这里换成 providers.json 里真实登记的模型, 否则 RunSSE 会直接报模型未找到。
+  const requestedModelId = (requestedModel?.modelId as string) || (modelDetails?.modelId as string) || ''
+  const modelId = resolveRequestedModelId(requestedModelId)
+  if (modelId !== requestedModelId) {
+    logger.info({ requestedModelId, effectiveModelId: modelId }, '[AGENT] default model alias mapped to configured BYOK model')
+  }
   const requestedModelSnapshot = modelId
     ? {
         modelId,

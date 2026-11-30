@@ -144,7 +144,7 @@ function createUserRunMessage(params: {
         conversationId: params.conversationId,
         conversationState: params.conversationState,
         requestedModel: create(RequestedModelSchema, { modelId: params.modelId }),
-        clientSupportsPromptContextUsageRpc: true,
+        clientSupportsRoutedModelUpdate: true,
         action: create(ConversationActionSchema, {
           action: {
             case: 'userMessageAction',
@@ -175,7 +175,7 @@ function createSummarizeRunMessage(params: {
         conversationId: params.conversationId,
         conversationState: params.conversationState,
         requestedModel: create(RequestedModelSchema, { modelId: params.modelId }),
-        clientSupportsPromptContextUsageRpc: true,
+        clientSupportsRoutedModelUpdate: true,
         action: create(ConversationActionSchema, {
           action: {
             case: 'summarizeAction',

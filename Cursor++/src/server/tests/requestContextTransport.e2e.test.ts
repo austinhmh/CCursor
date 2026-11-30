@@ -225,7 +225,7 @@ function createRunMessage(params: {
         conversationId: params.conversationId,
         conversationState: params.conversationState,
         requestedModel: create(RequestedModelSchema, { modelId: 'e2e-responses' }),
-        clientSupportsPromptContextUsageRpc: params.supportsDynamicTools ?? false,
+        clientSupportsRoutedModelUpdate: params.supportsDynamicTools ?? false,
         subagentTypeName: params.subagentTypeName,
         action: create(ConversationActionSchema, {
           action: {
@@ -288,7 +288,7 @@ function createSummarizeMessage(
         conversationId,
         conversationState,
         requestedModel: create(RequestedModelSchema, { modelId: 'e2e-responses' }),
-        clientSupportsPromptContextUsageRpc: supportsDynamicTools,
+        clientSupportsRoutedModelUpdate: supportsDynamicTools,
         action: create(ConversationActionSchema, {
           action: {
             case: 'summarizeAction',
