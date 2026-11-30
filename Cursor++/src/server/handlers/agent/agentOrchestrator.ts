@@ -10,7 +10,7 @@ import { logger } from '../../logger';
 import { isAgentRunAbortedError } from './wait';
 import { makeByokConnectError } from '../errors';
 import { ErrorDetails_Error } from '../../gen/aiserver_v1_shared_pb';
-import { preparePlanModel } from './planModelContinuity';
+import { preparePlanModel, prepareSubagentModel } from './planModelContinuity';
 import { mergePromptContext, readPromptSnapshot, type PromptContextDomainName } from './requestContextSnapshot';
 import {
     fetchMcpsPart,
@@ -198,6 +198,7 @@ export async function* handleRunRequest(
         }
 
         preparePlanModel(parsed);
+        prepareSubagentModel(parsed);
         yield* handleConversationRun(parsed, session);
     } catch (error) {
         if (isAgentRunAbortedError(error)) {

@@ -584,11 +584,13 @@ async function* runToolCallInner(params: Parameters<typeof runToolCall>[0]): Asy
         let rawToolResult: ToolResultEnvelope
         if (approved) {
             try {
-                const refs = yield* waitForPromiseWithHeartbeat(performWebSearch(String(sanitizedInput.searchTerm || sanitizedInput.search_term || '')))
+                const refs = yield* waitForPromiseWithHeartbeat(performWebSearch(String(sanitizedInput.searchTerm || sanitizedInput.search_term || ''), params.currentModelId))
                 rawToolResult = { result: { case: 'success', value: { references: refs } } }
             }
             catch (e) {
-                rawToolResult = { result: { case: 'error', value: { error: e instanceof Error ? e.message : 'web search failed' } } }
+                // undici 只说 "fetch failed", 具体原因 (UND_ERR_CONNECT_TIMEOUT、ENOTFOUND…) 在 cause 里
+                const cause = e instanceof Error && e.cause instanceof Error ? ` (${(e.cause as NodeJS.ErrnoException).code ?? e.cause.message})` : ''
+                rawToolResult = { result: { case: 'error', value: { error: e instanceof Error ? e.message + cause : 'web search failed' } } }
             }
         }
         else {

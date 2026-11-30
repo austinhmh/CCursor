@@ -1,6 +1,6 @@
 import type { SubagentConfig, SubagentSelection } from '../../shared/subagentConfig'
 import { readFileSync } from 'node:fs'
-import { parseSubagentConfig, parseSubagentSelection } from '../../shared/subagentConfig'
+import { parseSubagentConfig, parseSubagentSelection, webToolsSearchModelId } from '../../shared/subagentConfig'
 import { withSerial, writeJsonAtomic } from './atomic'
 import { getSubagentConfigFilePath } from './paths'
 import { lookupModel } from './providersStore'
@@ -49,6 +49,8 @@ export async function saveSubagentConfig(value: unknown): Promise<SubagentConfig
       validateSubagentSelection(config.default)
     for (const selection of Object.values(config.overrides ?? {}))
       validateSubagentSelection(selection)
+    if (config.webSearch && config.webSearch.modelId !== webToolsSearchModelId)
+      validateSubagentSelection(config.webSearch)
     writeJsonAtomic(configurationPath, config)
     return config
   })

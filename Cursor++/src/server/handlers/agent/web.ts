@@ -1,6 +1,8 @@
 import { getFetchConfig, getSearchConfig } from '../../config/searchConfigStore'
 import { loadSupermarkdown, supermarkdownUnavailableMessage } from './supermarkdown'
 import { logger } from '../../logger'
+import { searchWebWithModel } from '../llm/providerRuntime'
+import { resolveWebSearchModel } from './subagentModelSelection'
 
 const FETCH_TIMEOUT_MS = 30_000
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024
@@ -219,6 +221,7 @@ async function searchDuckDuckGo(searchTerm: string, max: number): Promise<Search
   const response = await fetch(searchUrl, {
     headers: { 'user-agent': USER_AGENT, 'accept': 'text/html' },
     redirect: 'follow',
+    signal: AbortSignal.timeout(15_000),
   })
   if (!response.ok)
     throw new Error(`DDG search failed: ${response.status}`)
@@ -371,12 +374,23 @@ function deduplicateResults(results: SearchRef[], max: number): SearchRef[] {
   return deduped
 }
 
-export async function performWebSearch(searchTerm: string, config?: WebToolsConfig['search']): Promise<SearchRef[]> {
+export async function performWebSearch(searchTerm: string, currentModelId: string, config?: WebToolsConfig['search']): Promise<SearchRef[]> {
   const cfg = config ?? getSearchConfig()
-  const enabled = cfg.providers.filter(p => p.enabled && (p.type === 'duckduckgo' || p.apiKey))
-  if (enabled.length === 0) {
-    return searchDuckDuckGo(searchTerm, cfg.maxResults)
+  const searchModel = resolveWebSearchModel(currentModelId)
+  if (searchModel) {
+    const found = await searchWebWithModel(searchModel.modelId, searchTerm, searchModel.reasoningEffort).catch((error: Error) => {
+      throw new Error(`Web search with ${searchModel.label} failed: ${error.message}`, { cause: error.cause })
+    })
+    if (found.results.length === 0)
+      throw new Error(`Web search with ${searchModel.label} found no pages: its endpoint may not run server-side web search`)
+    logger.info({ searchTerm, model: searchModel.label, results: found.results.length }, '[WEB] model search completed')
+    // 子模型写的回答放第一条, 主模型先读结论再看来源
+    return [{ title: `Search summary (${searchModel.label})`, url: '', chunk: found.summary }, ...found.results.slice(0, cfg.maxResults)]
   }
+
+  const enabled = cfg.providers.filter(p => p.enabled && (p.type === 'duckduckgo' || p.apiKey))
+  if (enabled.length === 0)
+    throw new Error('No web search source: pick a model for webSearch in the Cursor++ panel (Subagents), or enable a search API in Web Tools')
 
   if (cfg.parallel && enabled.length > 1) {
     const settled = await Promise.allSettled(
@@ -401,7 +415,7 @@ export async function performWebSearch(searchTerm: string, config?: WebToolsConf
     return results
   }
   catch (e) {
-    logger.warn({ provider: provider.type, error: (e as Error).message }, '[WEB] primary search failed, fallback to DDG')
-    return searchDuckDuckGo(searchTerm, cfg.maxResults)
+    logger.warn({ provider: provider.type, error: (e as Error).message }, '[WEB] primary search failed')
+    throw new Error(`${provider.type} search failed: ${(e as Error).message}`, { cause: (e as Error).cause })
   }
 }

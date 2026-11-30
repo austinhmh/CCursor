@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import type { LLMContentBlock, LLMProvider, LLMMessage, LLMStreamRequest, LLMTool, LLMToolResultBlock } from './types';
-import type { ProviderEntry, ProviderType } from '../../data/defaults';
+import type { LLMContentBlock, LLMProvider, LLMMessage, LLMStreamRequest, LLMTool, LLMToolResultBlock, LLMWebSearchResult } from './types';
+import type { ProviderEntry, ProviderType, ThinkingLevel } from '../../data/defaults';
 import { AnthropicProvider } from './anthropic';
 import { OpenAIChatProvider } from './openai-chat';
 import { OpenAIResponsesProvider } from './openai-responses';
@@ -178,6 +178,33 @@ function resolvePromptCacheOptions(
     return supportsMinimumCacheLifetime
         ? { mode: 'implicit', ttl: '30m' }
         : undefined;
+}
+
+// Claude Code 自带 WebSearch 子请求所用的 system 提示
+const WEB_SEARCH_SYSTEM_PROMPT = 'You are an assistant for performing a web search tool use';
+const WEB_SEARCH_TIMEOUT_MS = 120_000;
+
+/** 用 modelId 所在 provider 的服务端搜索搜一次 (WebSearch 的模型搜索) */
+export async function searchWebWithModel(modelId: string, query: string, reasoningEffort?: ThinkingLevel): Promise<LLMWebSearchResult> {
+    const resolved = resolveModel(modelId);
+    const providerEntry = resolved.providerEntry!;
+    const provider = getProviderForEntry(providerEntry);
+    if (!provider.webSearch)
+        throw new Error(`${providerEntry.name} is an ${resolved.provider} provider, which has no server-side web search; pick an Anthropic, OpenAI Responses or Gemini model for webSearch`);
+    const timeout = AbortSignal.timeout(WEB_SEARCH_TIMEOUT_MS);
+    try {
+        return await provider.webSearch({
+            model: resolved.apiModel,
+            system: WEB_SEARCH_SYSTEM_PROMPT,
+            prompt: `Perform a web search for the query: ${query}`,
+            maxTokens: resolved.noMaxTokens ? undefined : resolved.maxOutputTokens,
+            thinkingLevel: reasoningEffort ?? (resolved.thinking ? resolved.thinkingLevel : undefined),
+        }, timeout);
+    } catch (error) {
+        if (timeout.aborted)
+            throw new Error(`no answer within ${WEB_SEARCH_TIMEOUT_MS / 1000}s`);
+        throw error;
+    }
 }
 
 export function resolveProviderRuntime(modelId: string): ProviderRuntime {

@@ -34,6 +34,7 @@ export function buildShellToolResult(
         stdout: string;
         stderr: string;
         exitCode: number;
+        signal?: string;
         cwd?: string;
         localExecutionTimeMs?: number;
         rejected?: { reason?: string };
@@ -131,6 +132,7 @@ export function buildShellToolResult(
                 stderr: state.stderr,
                 output: truncation ? '' : combined,
                 exitCode: state.exitCode | 0,
+                ...(state.signal ? { signal: state.signal } : {}),
                 localExecutionTimeMs: num(state.localExecutionTimeMs),
                 ...(truncation ?? {}),
             },

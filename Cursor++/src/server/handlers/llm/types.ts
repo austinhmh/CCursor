@@ -83,6 +83,21 @@ export interface LLMStreamRequest {
   anthropicBetas?: string[]
 }
 
+/** 一次性的服务端搜索请求: 让模型用自家 API 的搜索工具搜一次 */
+export interface LLMWebSearchRequest {
+  model: string
+  system: string
+  prompt: string
+  maxTokens?: number
+  thinkingLevel?: LLMStreamRequest['thinkingLevel']
+}
+
+export interface LLMWebSearchResult {
+  /** 模型根据搜索结果写的回答 */
+  summary: string
+  results: Array<{ title: string, url: string, chunk: string }>
+}
+
 /** Provider 接口 — 各 SDK 实现此接口 */
 export interface LLMProvider {
   readonly name: string
@@ -94,4 +109,7 @@ export interface LLMProvider {
    * 放进 request 会让压缩请求继承上一轮已 abort 的 signal。
    */
   stream: (request: LLMStreamRequest, signal?: AbortSignal) => AsyncIterable<LLMStreamEvent>
+
+  /** 服务端网页搜索; API 本身没有搜索工具的 provider (Chat Completions) 不实现 */
+  webSearch?: (request: LLMWebSearchRequest, signal?: AbortSignal) => Promise<LLMWebSearchResult>
 }

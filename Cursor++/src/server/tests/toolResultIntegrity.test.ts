@@ -75,13 +75,24 @@ describe('shell transport results', () => {
     }
   })
 
-  it.each(['close-frame', 'connection-close'])('never reports success after %s without an exit', async (closure) => {
+  it('reports a closed shell stream without an exit as a failed call the round goes on from', async () => {
     const session = createEphemeralSession(randomUUID())
     pushSessionMessage(session, { execClientMessage: { id: 17, shellStream: { stdout: { data: 'partial output' } } } })
-    if (closure === 'close-frame')
-      pushSessionMessage(session, { execClientControlMessage: { streamClose: { id: 17 } } })
-    else
-      markSessionClosed(session)
+    pushSessionMessage(session, { execClientControlMessage: { streamClose: { id: 17 } } })
+    const observed = startShellFinalization(session)
+    await observed.completion
+    expect(observed.results).toHaveLength(1)
+    expect(observed.results[0].isError).toBe(true)
+    expect(observed.results[0].content).toContain('exit_code: -1')
+    expect(observed.results[0].content).toContain('partial output')
+    expect(observed.results[0].content).toContain('may already have executed')
+    expect(observed.frames.some(frame => toJsonString(AgentServerMessageSchema, frame).includes('toolCallCompleted'))).toBe(true)
+  })
+
+  it('never reports success after the connection closes without an exit', async () => {
+    const session = createEphemeralSession(randomUUID())
+    pushSessionMessage(session, { execClientMessage: { id: 17, shellStream: { stdout: { data: 'partial output' } } } })
+    markSessionClosed(session)
     const observed = startShellFinalization(session)
     const error = await observed.completion.catch((failure: unknown) => failure)
     expect(error).toBeInstanceOf(ConnectError)

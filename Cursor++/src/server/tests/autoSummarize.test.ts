@@ -92,8 +92,14 @@ it('shouldTriggerCompaction default uses absolute buffer threshold', () => {
 it('getAutoCompactThreshold caps output reserve at 20K', () => {
   // maxOutputTokens 超过 20K 时按 20K 计 — 200K 模型 threshold=160K (~80%, 基准)
   expect(getAutoCompactThreshold(200000, 64000)).toBe(160000)
-  // 1M 模型 threshold=960K (~96%)
-  expect(getAutoCompactThreshold(1000000, 32000)).toBe(960000)
+})
+
+it('getAutoCompactThreshold caps large windows at 90% usage', () => {
+  // 固定余量在大窗口下会推到 ~96%: 700K 时 700000 - 8192 - 20000 = 671808, 封顶为 630000
+  expect(getAutoCompactThreshold(700000)).toBe(630000)
+  expect(getAutoCompactThreshold(1000000, 32000)).toBe(900000)
+  expect(shouldTriggerCompaction(629999, 700000)).toBe(false)
+  expect(shouldTriggerCompaction(630000, 700000)).toBe(true)
 })
 
 // ─── clampTokenDetails tests ───

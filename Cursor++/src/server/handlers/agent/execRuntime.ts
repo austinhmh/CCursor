@@ -19,6 +19,8 @@ import {
     waitForShellExecEventWithHeartbeat,
 } from './wait';
 
+const SHELL_OUTCOME_UNKNOWN_DETAIL = 'The Shell stream closed without an exit status or another terminal result. The command may already have executed. Check its output and effects before running it again.';
+
 /**
  * 归一化 ShellBackgroundReason(toJson 后可能是 enum 字符串名或数字)。
  * 0=UNSPECIFIED, 1=TIMEOUT, 2=USER_REQUEST (gen: agent.v1.ShellBackgroundReason)。
@@ -158,15 +160,21 @@ export async function* finalizeExecTool(params: {
             yield* processShellMessage(shellMsg);
         }
 
-        if (exitCode === undefined && !rejected && !permissionDenied && !backgrounded) {
+        const outcomeUnknown = exitCode === undefined && !rejected && !permissionDenied && !backgrounded;
+        if (outcomeUnknown && params.session.closed) {
             // Closing the stream neither proves success nor makes rerunning safe.
             throw makeByokConnectError({
                 errorCode: ErrorDetails_Error.CUSTOM,
                 title: 'Shell execution outcome unknown',
-                detail: 'The Shell stream closed without an exit status or another terminal result. The command may already have executed. Check its output and effects before running it again.',
+                detail: SHELL_OUTCOME_UNKNOWN_DETAIL,
                 isRetryable: false,
                 additionalInfo: { toolName: params.toolName, callId: params.callId, execMessageId: String(params.execMessageId) },
             });
+        }
+        if (outcomeUnknown) {
+            // 客户端仍在线: 作为失败的调用交给模型, 本轮其余结果和 assistant 保留在历史里,
+            // 恢复的子代理和上游缓存前缀才能从这一轮接着走
+            logger.warn({ tool: params.toolName, callId: params.callId, execMessageId: params.execMessageId }, '[TOOL] shell stream closed without an exit status; reported as a failed call');
         }
 
         const finalized = finalizeToolCall({
@@ -178,8 +186,9 @@ export async function* finalizeExecTool(params: {
             startedArgs: params.startedArgs,
             rawToolResult: buildShellToolResult(params.input, {
                 stdout,
-                stderr,
-                exitCode: exitCode ?? 0,
+                stderr: outcomeUnknown ? [stderr, SHELL_OUTCOME_UNKNOWN_DETAIL].filter(Boolean).join('\n') : stderr,
+                exitCode: outcomeUnknown ? -1 : exitCode ?? 0,
+                ...(outcomeUnknown ? { signal: 'stream_closed' } : {}),
                 cwd,
                 localExecutionTimeMs: localExecTime,
                 rejected,

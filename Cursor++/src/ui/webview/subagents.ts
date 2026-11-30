@@ -1,12 +1,12 @@
 import type { ProviderEntry } from '../../server/data/defaults'
 import type { ReasoningEffort, SubagentConfig, SubagentSelection, SubagentType } from '../../shared/subagentConfig'
-import { parseSubagentConfig, subagentTypes } from '../../shared/subagentConfig'
+import { parseSubagentConfig, subagentTypes, webToolsSearchModelId } from '../../shared/subagentConfig'
 
-export type SubagentRow = 'default' | SubagentType
+export type SubagentRow = 'default' | SubagentType | 'webSearch'
 
 export function createSubagentEditor(postMessage: (message: unknown) => void) {
   return {
-    rows: ['default', ...subagentTypes] as SubagentRow[],
+    rows: ['default', ...subagentTypes, 'webSearch'] as SubagentRow[],
     providers: [] as ProviderEntry[],
     committed: null as SubagentConfig | null,
     draft: { schemaVersion: 1 } as SubagentConfig,
@@ -53,13 +53,20 @@ export function createSubagentEditor(postMessage: (message: unknown) => void) {
       }
     },
     own(row: SubagentRow): SubagentSelection | undefined {
+      if (row === 'webSearch')
+        return this.draft.webSearch
       return row === 'default' ? this.draft.default : this.draft.overrides?.[row]
+    },
+    usesWebTools(row: SubagentRow): boolean {
+      return row === 'webSearch' && this.own(row)?.modelId === webToolsSearchModelId
     },
     effective(row: SubagentRow): SubagentSelection | undefined {
       return this.own(row) ?? (row === 'default' ? undefined : this.draft.default)
     },
-    models() {
-      return this.providers.flatMap(provider => provider.models.map(model => ({
+    models(row?: SubagentRow) {
+      // Chat Completions 没有服务端搜索, webSearch 用不了
+      const providers = row === 'webSearch' ? this.providers.filter(provider => provider.type !== 'openai-chat') : this.providers
+      return providers.flatMap(provider => provider.models.map(model => ({
         id: model.id,
         label: `${provider.name} / ${model.displayName || model.apiModel}`,
         providerType: provider.type,
@@ -98,24 +105,34 @@ export function createSubagentEditor(postMessage: (message: unknown) => void) {
       return this.selected(row)?.model.parameters?.context ?? []
     },
     summary(row: SubagentRow): string {
+      if (this.usesWebTools(row))
+        return 'Web Tools search APIs'
       const selection = this.effective(row)
       if (!selection)
-        return 'Existing Cursor behavior'
+        return row === 'webSearch' ? 'Main agent model at runtime' : 'Existing Cursor behavior'
       const selected = this.selected(row)
       const model = selected?.model
       const fast = selection.fast ?? model?.fastMode
-      return [
+      const parts = [
         selected?.label ?? `Missing model: ${selection.modelId}`,
         `Reasoning: ${selection.reasoningEffort ?? model?.thinkingLevel ?? 'model default'}`,
         `Fast: ${fast === undefined ? 'model default' : fast ? 'On' : 'Off'}`,
         `Context: ${selection.contextTokenLimit ?? model?.contextTokenLimit ?? 'model default'}`,
-      ].join(' / ')
+      ]
+      // webSearch 只用模型和推理档位
+      return (row === 'webSearch' ? parts.slice(0, 2) : parts).join(' / ')
     },
     setModel(row: SubagentRow, modelId: string) {
       if (this.busy || !this.committed)
         return
       const selection = modelId ? { modelId } : undefined
-      if (row === 'default') {
+      if (row === 'webSearch') {
+        if (selection)
+          this.draft.webSearch = selection
+        else
+          delete this.draft.webSearch
+      }
+      else if (row === 'default') {
         if (selection)
           this.draft.default = selection
         else

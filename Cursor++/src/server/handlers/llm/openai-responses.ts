@@ -21,7 +21,7 @@ import { encodeResponsesInput, encodeResponsesTools } from './conversationCodec'
 import { createProxiedFetch } from './proxyFetch'
 import { createTransformDiagnostics, hasTransformMutations, transformMessages } from './transformMessages'
 import { buildDefaultHeaders } from './userAgent'
-import type { LLMProvider, LLMStreamEvent, LLMStreamRequest } from './types'
+import type { LLMProvider, LLMStreamEvent, LLMStreamRequest, LLMWebSearchRequest, LLMWebSearchResult } from './types'
 import { preparePromptCacheDiagnostic, recordPromptCacheUsage } from './promptCacheDiagnostics'
 
 export type OpenAIResponsesObservation
@@ -266,5 +266,32 @@ export class OpenAIResponsesProvider implements LLMProvider {
           break
       }
     }
+  }
+
+  async webSearch(request: LLMWebSearchRequest, signal?: AbortSignal): Promise<LLMWebSearchResult> {
+    const response = await this.client.responses.create({
+      model: request.model,
+      instructions: request.system,
+      input: request.prompt,
+      tools: [{ type: 'web_search' }],
+      store: false,
+      ...(request.maxTokens ? { max_output_tokens: request.maxTokens } : {}),
+      ...(request.thinkingLevel ? { reasoning: { effort: request.thinkingLevel } } : {}),
+    }, { signal })
+    // Responses 只在回答的 url_citation 里给出搜到的页面
+    const pages = new Map<string, LLMWebSearchResult['results'][number]>()
+    for (const item of response.output) {
+      if (item.type !== 'message')
+        continue
+      for (const part of item.content) {
+        if (part.type !== 'output_text')
+          continue
+        for (const annotation of part.annotations) {
+          if (annotation.type === 'url_citation' && !pages.has(annotation.url))
+            pages.set(annotation.url, { title: annotation.title, url: annotation.url, chunk: '' })
+        }
+      }
+    }
+    return { summary: response.output_text, results: [...pages.values()] }
   }
 }

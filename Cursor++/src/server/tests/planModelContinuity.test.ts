@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from 'vitest'
-import { preparePlanModel, resetPlanModelContinuityForTests } from '../handlers/agent/planModelContinuity'
+import { preparePlanModel, prepareSubagentModel, resetPlanModelContinuityForTests } from '../handlers/agent/planModelContinuity'
 import { parseRunRequest } from '../handlers/agent/protocol/parseRunRequest'
 
 afterEach(resetPlanModelContinuityForTests)
@@ -64,4 +64,25 @@ it('leaves Build untouched when no composer selection is known and ignores subag
   sharedBuild.isExecutePlan = true
   preparePlanModel(sharedBuild)
   expect(sharedBuild.modelId).toBe('gpt-6-astra')
+})
+
+it('keeps a resumed subagent on the model parameters it was launched with', () => {
+  const launch = createRequest('child', 'AGENT_MODE_AGENT', 'claude-fable', 'high', false, 1000000)
+  launch.isSubagent = true
+  prepareSubagentModel(launch)
+  expect(launch.clientThinkingLevel).toBe('high')
+
+  const resumed = parseRunRequest({ runRequest: {
+    conversationId: 'child',
+    action: { userMessageAction: { userMessage: { text: 'Continue', mode: 'AGENT_MODE_AGENT' } } },
+    requestedModel: { modelId: 'claude-fable', parameters: [] },
+  } })
+  resumed.isSubagent = true
+  prepareSubagentModel(resumed)
+  expect(resumed.clientThinkingLevel).toBe('high')
+  expect(resumed.requestedModelSnapshot).toEqual(launch.requestedModelSnapshot)
+
+  const parent = createRequest('parent', 'AGENT_MODE_AGENT', 'claude-opus', 'low', false, 128000)
+  prepareSubagentModel(parent)
+  expect(parent.clientThinkingLevel).toBe('low')
 })

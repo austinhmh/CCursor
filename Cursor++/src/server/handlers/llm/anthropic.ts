@@ -20,7 +20,7 @@
  */
 import Anthropic from '@anthropic-ai/sdk';
 import type { ProviderEntry } from '../../data/defaults';
-import type { LLMProvider, LLMStreamRequest, LLMStreamEvent } from './types';
+import type { LLMProvider, LLMStreamRequest, LLMStreamEvent, LLMWebSearchRequest, LLMWebSearchResult } from './types';
 import { assertValidAnthropicToolUseContract } from './anthropicContract';
 import { applyAnthropicCacheBreakpoints, encodeAnthropicRequestMessages, encodeAnthropicTools } from './conversationCodec';
 import { logger } from '../../logger';
@@ -241,6 +241,48 @@ export class AnthropicProvider implements LLMProvider {
                 cacheReadTokens: cacheRead || undefined,
                 cacheWriteTokens: cacheWrite || undefined,
             },
+        };
+    }
+
+    async webSearch(request: LLMWebSearchRequest, signal?: AbortSignal): Promise<LLMWebSearchResult> {
+        // 与 Claude Code 自带 WebSearch 的子请求相同: 只带服务端搜索工具, 最多搜 8 次
+        const message = await this.client.messages.stream({
+            model: request.model,
+            max_tokens: request.maxTokens ?? 8192,
+            system: request.system,
+            messages: [{ role: 'user', content: request.prompt }],
+            tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 8 }],
+            // 未指定档位时显式关闭: 端点背后的 Claude Code (magpie) 不关就按自己的默认档位思考
+            thinking: request.thinkingLevel ? { type: 'adaptive' } : { type: 'disabled' },
+            ...(request.thinkingLevel ? { output_config: { effort: mapThinkingLevelToAnthropicEffort(request.thinkingLevel) } } : {}),
+        }, { signal }).finalMessage();
+        const pages = new Map<string, LLMWebSearchResult['results'][number]>();
+        const citedTexts = new Map<string, string[]>();
+        const searchErrors: string[] = [];
+        let summary = '';
+        for (const block of message.content) {
+            if (block.type === 'text') {
+                summary += block.text;
+                for (const citation of block.citations ?? []) {
+                    if (citation.type === 'web_search_result_location')
+                        citedTexts.set(citation.url, [...(citedTexts.get(citation.url) ?? []), citation.cited_text]);
+                }
+            } else if (block.type === 'web_search_tool_result') {
+                if (!Array.isArray(block.content)) {
+                    searchErrors.push(block.content.error_code);
+                    continue;
+                }
+                for (const result of block.content) {
+                    if (!pages.has(result.url))
+                        pages.set(result.url, { title: result.title, url: result.url, chunk: '' });
+                }
+            }
+        }
+        if (pages.size === 0 && searchErrors.length > 0)
+            throw new Error(`Anthropic web search failed: ${searchErrors.join(', ')}`);
+        return {
+            summary,
+            results: [...pages.values()].map(page => ({ ...page, chunk: (citedTexts.get(page.url) ?? []).join('\n') })),
         };
     }
 }

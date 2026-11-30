@@ -7,7 +7,7 @@
 import { GoogleGenAI, ThinkingLevel, type GenerateContentConfig, type ThinkingConfig } from '@google/genai';
 import type { ProviderEntry } from '../../data/defaults';
 import { logger } from '../../logger';
-import type { LLMProvider, LLMStreamRequest, LLMStreamEvent } from './types';
+import type { LLMProvider, LLMStreamRequest, LLMStreamEvent, LLMWebSearchRequest, LLMWebSearchResult } from './types';
 import { encodeGeminiRequestMessages, encodeGeminiTools } from './conversationCodec';
 import { createTransformDiagnostics, hasTransformMutations, transformMessages } from './transformMessages';
 import { buildDefaultHeaders } from './userAgent';
@@ -144,5 +144,32 @@ export class GeminiProvider implements LLMProvider {
             stopReason: sawToolCalls ? 'tool_use' : 'end_turn',
             usage: { inputTokens, outputTokens },
         };
+    }
+
+    async webSearch(request: LLMWebSearchRequest, signal?: AbortSignal): Promise<LLMWebSearchResult> {
+        const response = await this.client.models.generateContent({
+            model: request.model,
+            contents: request.prompt,
+            config: {
+                systemInstruction: request.system,
+                tools: [{ googleSearch: {} }],
+                ...(request.maxTokens ? { maxOutputTokens: request.maxTokens } : {}),
+                ...(request.thinkingLevel ? { thinkingConfig: { thinkingLevel: mapThinkingLevelToGemini(request.thinkingLevel) } } : {}),
+                abortSignal: signal,
+            },
+        });
+        const grounding = response.candidates?.[0]?.groundingMetadata;
+        const results: LLMWebSearchResult['results'] = [];
+        for (const [index, source] of (grounding?.groundingChunks ?? []).entries()) {
+            if (!source.web?.uri)
+                continue;
+            // groundingSupports 记录回答里每句话依据了哪些来源
+            const supportedSentences = (grounding?.groundingSupports ?? [])
+                .filter(support => support.groundingChunkIndices?.includes(index))
+                .map(support => support.segment?.text ?? '')
+                .filter(Boolean);
+            results.push({ title: source.web.title ?? source.web.uri, url: source.web.uri, chunk: supportedSentences.join('\n') });
+        }
+        return { summary: response.text ?? '', results };
     }
 }

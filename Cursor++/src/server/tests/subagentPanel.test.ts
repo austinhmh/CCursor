@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { webToolsSearchModelId } from '../../shared/subagentConfig'
 import { createSubagentEditor } from '../../ui/webview/subagents'
 
 function createEditor() {
@@ -39,7 +40,7 @@ describe('subagent panel', () => {
 
   it('labels model defaults without turning inherited values into overrides', () => {
     const { editor } = createEditor()
-    expect(editor.rows).toEqual(['default', 'explore', 'generalPurpose', 'deepResearch'])
+    expect(editor.rows).toEqual(['default', 'explore', 'generalPurpose', 'deepResearch', 'webSearch'])
     expect(editor.modelInheritanceLabel('default')).toContain('main agent model at runtime')
     editor.providers = [{
       id: 'provider',
@@ -55,6 +56,32 @@ describe('subagent panel', () => {
     expect(editor.parameterDefaultLabel('default', 'fast')).toBe('Model default (On)')
     expect(editor.parameterDefaultLabel('default', 'contextTokenLimit')).toBe('Model default (600000)')
     expect(editor.own('deepResearch')).toBeUndefined()
+  })
+
+  it('offers webSearch any model but Chat Completions, Web Tools, or the unified default', () => {
+    const { editor } = createEditor()
+    editor.providers = (['anthropic', 'openai-chat'] as const).map(type => ({
+      id: type,
+      name: type,
+      type,
+      baseUrl: '',
+      auth: { kind: 'apiKey', value: '' },
+      models: [{ id: `${type}-model`, apiModel: `api-${type}`, displayName: 'Model', thinking: false }],
+    }))
+    expect(editor.models('webSearch').map(option => option.id)).toEqual(['anthropic-model'])
+    editor.setModel('default', 'anthropic-model')
+    expect(editor.own('webSearch')).toBeUndefined()
+    expect(editor.modelInheritanceLabel('webSearch')).toBe('Use unified default (anthropic / Model)')
+    editor.setModel('webSearch', 'anthropic-model')
+    editor.setParameter('webSearch', 'reasoningEffort', 'high')
+    expect(editor.draft.webSearch).toEqual({ modelId: 'anthropic-model', reasoningEffort: 'high' })
+    expect(editor.summary('webSearch')).toBe('anthropic / Model / Reasoning: high')
+    editor.setModel('webSearch', webToolsSearchModelId)
+    expect(editor.usesWebTools('webSearch')).toBe(true)
+    expect(editor.summary('webSearch')).toBe('Web Tools search APIs')
+    editor.setModel('webSearch', '')
+    expect(editor.draft.webSearch).toBeUndefined()
+    expect(editor.draft.overrides).toBeUndefined()
   })
 
   it('requires a matching save ACK and preserves the failed draft', () => {

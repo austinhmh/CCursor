@@ -2,6 +2,8 @@ export const subagentTypes = ['explore', 'generalPurpose', 'deepResearch'] as co
 export type SubagentType = typeof subagentTypes[number]
 export const reasoningEfforts = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 export type ReasoningEffort = typeof reasoningEfforts[number]
+// webSearch 选 Web Tools 搜索 API (DDG、Tavily…) 而不是模型时存的 modelId
+export const webToolsSearchModelId = 'web-tools'
 
 export interface SubagentSelection {
   modelId: string
@@ -14,6 +16,7 @@ export interface SubagentConfig {
   schemaVersion: 1
   default?: SubagentSelection
   overrides?: Partial<Record<SubagentType, SubagentSelection>>
+  webSearch?: SubagentSelection
 }
 
 function requireRecord(value: unknown, fields: readonly string[], label: string): Record<string, unknown> {
@@ -53,7 +56,7 @@ export function parseSubagentSelection(value: unknown): SubagentSelection {
 }
 
 export function parseSubagentConfig(value: unknown): SubagentConfig {
-  const record = requireRecord(value, ['schemaVersion', 'default', 'overrides'], 'config')
+  const record = requireRecord(value, ['schemaVersion', 'default', 'overrides', 'webSearch'], 'config')
   if (record.schemaVersion !== 1)
     throw new Error('Unsupported subagent config version')
   const config: SubagentConfig = { schemaVersion: 1 }
@@ -72,5 +75,7 @@ export function parseSubagentConfig(value: unknown): SubagentConfig {
     if (Object.keys(overrides).length > 0)
       config.overrides = overrides
   }
+  if (record.webSearch !== undefined)
+    config.webSearch = parseSubagentSelection(record.webSearch)
   return config
 }

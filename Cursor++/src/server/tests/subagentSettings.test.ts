@@ -4,11 +4,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { create, fromBinary, toBinary, toJson } from '@bufbuild/protobuf'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { webToolsSearchModelId } from '../../shared/subagentConfig'
 import { setProvidersForTests } from '../config/providersStore'
 import { getSubagentConfig, saveSubagentConfig } from '../config/subagentModelStore'
 import { SubagentArgsSchema } from '../gen/agent_v1_pb'
 import { parseRunRequest } from '../handlers/agent/protocol/parseRunRequest'
-import { resolveConfiguredSubagent } from '../handlers/agent/subagentModelSelection'
+import { resolveConfiguredSubagent, resolveWebSearchModel } from '../handlers/agent/subagentModelSelection'
 import { buildExecArgs } from '../handlers/agent/tools'
 import { resetProviderInstanceCache, resolveProviderRuntime } from '../handlers/llm/providerRuntime'
 
@@ -134,6 +135,19 @@ describe('subagent selection contracts', () => {
     expect(saved.overrides).toEqual({ deepResearch: { modelId: 'anthropic' } })
     writeFileSync(configuration.path, JSON.stringify({ schemaVersion: 1, overrides: { shell: { modelId: 'anthropic' }, deepResearch: { modelId: 'gemini' } } }))
     expect(getSubagentConfig().overrides?.deepResearch?.modelId).toBe('gemini')
+  })
+
+  it('resolves webSearch from its own model, then the unified default, then the main agent, and keeps Web Tools apart', async () => {
+    expect(resolveWebSearchModel('gemini')).toEqual({ modelId: 'gemini', label: 'gemini / gemini' })
+    await saveSubagentConfig({ schemaVersion: 1, default: { modelId: 'openai-responses', reasoningEffort: 'high' } })
+    expect(resolveWebSearchModel('gemini')).toEqual({ modelId: 'openai-responses', label: 'openai-responses / openai-responses', reasoningEffort: 'high' })
+    await saveSubagentConfig({ schemaVersion: 1, default: { modelId: 'openai-responses' }, webSearch: { modelId: 'anthropic' } })
+    expect(resolveWebSearchModel('gemini')?.modelId).toBe('anthropic')
+    expect(resolveConfiguredSubagent('explore', undefined)?.modelId).toBe('openai-responses')
+    await saveSubagentConfig({ schemaVersion: 1, webSearch: { modelId: webToolsSearchModelId } })
+    expect(resolveWebSearchModel('gemini')).toBeUndefined()
+    await expect(saveSubagentConfig({ schemaVersion: 1, webSearch: { modelId: 'deleted' } })).rejects.toThrow('Unknown subagent model')
+    expect(getSubagentConfig()).toEqual({ schemaVersion: 1, webSearch: { modelId: webToolsSearchModelId } })
   })
 
   it.each(['openai-responses', 'anthropic', 'gemini'])('passes %s parameters through binary schema, child parsing and provider preparation', async (modelId) => {
