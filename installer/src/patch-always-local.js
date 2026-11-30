@@ -6,20 +6,12 @@ import * as acorn from 'acorn';
 import { createBackup } from './backup.js';
 import { updateChecksums } from './checksum.js';
 import { CCURSOR_DIR_NAME, ROUTES_FILE_NAME, DEFAULT_HOST, DEFAULT_PORT } from './defaults.js';
-import { buildNodeHttp11RouterPayload, isNodeHttp11RouterPatched, stripLegacyRouterPayload } from './node-http11-router.js';
+import { ensureNodeHttpRouter, isNodeHttp11RouterPatched } from './node-http11-router.js';
 import { disableAgentWebSocket, hasAgentWebSocketStack, isAgentWebSocketDisabled } from './agent-websocket-guard.js';
 
 export const ALWAYS_LOCAL_ROUTER_MARKER = '__byokUrlRewrite';
 export const WAIT_MARKER = '__byokWaitServer';
 const SIG_PATTERN = /if\(!\w\.valid\)/;
-
-/** Shared router payload for the legacy Agent process. */
-function buildPayload() {
-  return buildNodeHttp11RouterPayload({
-    guardMarker: ALWAYS_LOCAL_ROUTER_MARKER,
-    processLabel: 'always-local',
-  });
-}
 
 export function patchAlwaysLocal(paths, log) {
   log?.('[always-local] Patching...');
@@ -29,17 +21,20 @@ export function patchAlwaysLocal(paths, log) {
 
   const modified = [];
   const original = readFileSync(paths.alwaysLocalMain, 'utf-8');
-  // 先剥离旧版本路由块 (直接 install 时可能残留), 否则新版会叠加在旧版之上 ——
-  // 各版本守卫标记互不相同, 叠加后两层都会包装 http.request
-  let patched = stripLegacyRouterPayload(original);
+  let patched = original;
 
-  // 1. Shared process-local router.
-  if (!isNodeHttp11RouterPatched(patched, ALWAYS_LOCAL_ROUTER_MARKER)) {
-    patched = buildPayload() + patched;
-    log?.('  HTTP/1.1 whitelist router injected');
+  // 1. Shared process-local router. It also bridges HTTP/2 and replaces
+  //    payloads from older router versions instead of leaving both active.
+  const routed = ensureNodeHttpRouter(patched, {
+    guardMarker: ALWAYS_LOCAL_ROUTER_MARKER,
+    processLabel: 'always-local',
+  });
+  if (routed !== patched) {
+    patched = routed;
+    log?.('  HTTP whitelist router injected');
   }
   else {
-    log?.('  HTTP/1.1 whitelist router already active');
+    log?.('  HTTP whitelist router already active');
   }
 
   // 2. Cursor 3.16+ embeds the same Agent WebSocket selector in the legacy
@@ -107,8 +102,11 @@ export function checkAlwaysLocalPatch(paths, log) {
   }
 
   try {
-    let candidate = stripLegacyRouterPayload(readFileSync(paths.alwaysLocalMain, 'utf-8'));
-    if (!isNodeHttp11RouterPatched(candidate, ALWAYS_LOCAL_ROUTER_MARKER)) candidate = buildPayload() + candidate;
+    let candidate = readFileSync(paths.alwaysLocalMain, 'utf-8');
+    candidate = ensureNodeHttpRouter(candidate, {
+      guardMarker: ALWAYS_LOCAL_ROUTER_MARKER,
+      processLabel: 'always-local',
+    });
     candidate = disableAgentWebSocket(candidate, 'cursor-always-local main.js').source;
     const waited = injectActivateWait(candidate, 'always-local', log);
     if (!waited.ok) throw new Error('activate function not found');

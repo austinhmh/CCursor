@@ -60,7 +60,7 @@ export async function status() {
   // Legacy Agent transport (cursor-always-local)
   const alwaysLocal = inspectAlwaysLocalPatch(paths);
   if (alwaysLocal.present) {
-    console.log(alwaysLocal.router ? ok('Legacy Agent HTTP/1.1 router active') : fail('Legacy Agent HTTP/1.1 router missing'));
+    console.log(alwaysLocal.router ? ok('Legacy Agent HTTP router active') : fail('Legacy Agent HTTP router missing'));
     console.log(alwaysLocal.wait ? ok('Legacy Agent server wait active') : fail('Legacy Agent server wait missing'));
     if (alwaysLocal.websocketRequired) {
       console.log(alwaysLocal.websocketDisabled
@@ -78,7 +78,7 @@ export async function status() {
     console.log(na('cursor-agent-host not found (pre-3.13)'));
   }
   else {
-    console.log(agentHost.router ? ok('Agent Host HTTP/1.1 router active') : fail('Agent Host HTTP/1.1 router missing'));
+    console.log(agentHost.router ? ok('Agent Host HTTP router active') : fail('Agent Host HTTP router missing'));
     console.log(agentHost.wait ? ok('Agent Host server wait active') : fail('Agent Host server wait missing'));
     if (agentHost.turnRouteRequired) {
       console.log(agentHost.turnRoute

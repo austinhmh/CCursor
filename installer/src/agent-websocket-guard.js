@@ -19,14 +19,37 @@ function parseBundle(source, label) {
   }
 }
 
+function propertyName(key) {
+  if (!key) return null;
+  if (key.type === 'Identifier') return key.name;
+  if (key.type === 'Literal' && typeof key.value === 'string') return key.value;
+  return null;
+}
+
+/** Statsig 目录项 `nal_websocket_client:{name:"nal_websocket_client"}` 不是传输门闩。 */
+function isStatsigCatalogName(node, ancestors) {
+  const parent = ancestors[ancestors.length - 2];
+  const object = ancestors[ancestors.length - 3];
+  const owner = ancestors[ancestors.length - 4];
+  return parent?.type === 'Property'
+    && parent.value === node
+    && propertyName(parent.key) === 'name'
+    && object?.type === 'ObjectExpression'
+    && owner?.type === 'Property'
+    && owner.value === object
+    && propertyName(owner.key) === 'nal_websocket_client';
+}
+
 function websocketAstInfo(source, label) {
   const ast = parseBundle(source, label);
   const gateLiterals = [];
   const acceptedOriginArrays = [];
 
-  walk.simple(ast, {
-    Literal(node) {
-      if (node.value === 'nal_websocket_client') gateLiterals.push(node);
+  walk.ancestor(ast, {
+    Literal(node, ancestors) {
+      if (node.value !== 'nal_websocket_client') return;
+      if (isStatsigCatalogName(node, ancestors)) return;
+      gateLiterals.push(node);
     },
     ArrayExpression(node) {
       const values = node.elements

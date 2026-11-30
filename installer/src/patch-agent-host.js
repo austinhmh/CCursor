@@ -3,9 +3,9 @@
  *
  * Agent Host runs in a dedicated Extension Host role, so the legacy
  * cursor-always-local process router cannot affect its independent transport.
- * This patch installs the shared HTTP/1.1 router in dist/main.js, waits for the
- * local server, and disables the Agent WebSocket selector. Cursor's existing
- * `cursor.general.disableHttp2` policy remains untouched.
+ * This patch installs the shared HTTP router in dist/main.js, waits for the
+ * local server, and disables the Agent WebSocket selector. HTTP/2 sessions to
+ * Cursor API hosts are bridged onto the local HTTP/1.1 server.
  */
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'fs';
 import { basename, dirname, join } from 'path';
@@ -13,7 +13,7 @@ import * as acorn from 'acorn';
 import { createBackup } from './backup.js';
 import { updateChecksums } from './checksum.js';
 import { hasActivateWait, injectActivateWait } from './patch-always-local.js';
-import { buildNodeHttp11RouterPayload, isNodeHttp11RouterPatched, stripLegacyRouterPayload } from './node-http11-router.js';
+import { ensureNodeHttpRouter, isNodeHttp11RouterPatched } from './node-http11-router.js';
 import { assertTurnRouteShape, guardTurnRoute, isTurnRouteGuarded, mayContainTurnRoute } from './agent-turn-route-guard.js';
 import {
   AGENT_WS_GATE_MARKER,
@@ -97,8 +97,8 @@ export function findAgentHostNetworkTargets(paths) {
   return targets;
 }
 
-function buildAgentHostRouter() {
-  return buildNodeHttp11RouterPayload({
+function routeAgentHostEntry(source) {
+  return ensureNodeHttpRouter(source, {
     guardMarker: AGENT_HOST_ROUTER_MARKER,
     processLabel: 'agent-host',
   });
@@ -119,11 +119,11 @@ function prepareAgentHostPatch(paths, log) {
   }
   const patchedByFile = new Map(originalByFile);
 
-  // 先剥离旧版本路由块, 避免新旧 payload 叠加 (见 node-http11-router.js stripLegacyRouterPayload)
-  let entry = stripLegacyRouterPayload(patchedByFile.get(paths.agentHostMain));
-  if (!isNodeHttp11RouterPatched(entry, AGENT_HOST_ROUTER_MARKER)) {
-    entry = buildAgentHostRouter() + entry;
-    log?.('  Agent Host HTTP/1.1 whitelist router injected');
+  let entry = patchedByFile.get(paths.agentHostMain);
+  const routedEntry = routeAgentHostEntry(entry);
+  if (routedEntry !== entry) {
+    entry = routedEntry;
+    log?.('  Agent Host HTTP whitelist router injected');
   }
 
   const waited = injectActivateWait(entry, 'agent-host', log);
