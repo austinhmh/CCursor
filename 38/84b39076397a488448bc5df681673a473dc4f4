@@ -1,0 +1,21 @@
+installer/src/agent-host-topology.js
+  s_08ea4c851cff46::t_16ac1e6782c703 9,15-17,36-40,55,59,63,67-71,74
+installer/src/agent-host-topology.test.js
+  s_08ea4c851cff46::t_c4913b6fa3ec10 1-70
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3884b39076397a488448bc5df681673a473dc4f4",
+  "prompts": {},
+  "sessions": {
+    "s_08ea4c851cff46": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "ddb8e4ef-ce47-41b7-b9e9-3badaeba8692",
+        "model": "model-syr9n5"
+      },
+      "human_author": "mi <mi@miMacBook-Pro.local>"
+    }
+  }
+}
