@@ -1,0 +1,29 @@
+Cursor++/src/server/handlers/agent/conversationRuntime.ts
+  s_110e9a3a5b2951::t_82659aa09db040 1371-1376
+  s_110e9a3a5b2951::t_713449e552ec65 1153-1155
+  s_110e9a3a5b2951::t_79efa99f6f7dd1 1193-1194
+  s_110e9a3a5b2951::t_93c80faa0a831f 1254
+  s_110e9a3a5b2951::t_8cdb409b0f78a6 882
+  s_110e9a3a5b2951::t_1b9a1ba6364f1f 879-881
+  s_110e9a3a5b2951::t_fbfe670186bebf 893-895
+Cursor++/src/server/tests/requestContextTransport.e2e.test.ts
+  s_110e9a3a5b2951::t_191e46715936cf 1318
+  s_110e9a3a5b2951::t_0fa8b68666e8dc 1294-1295,1300,1302
+  s_110e9a3a5b2951::t_e18b7a91a123ba 1296-1299,1301,1303-1317,1319-1341
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "91d53fe7c48ca394b2958b88096092b800190b29",
+  "prompts": {},
+  "sessions": {
+    "s_110e9a3a5b2951": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "53a59ec5-6127-41d5-9967-6b1f0cae601e",
+        "model": "model-syr9n5"
+      },
+      "human_author": "mi <mi@miMacBook-Pro.local>"
+    }
+  }
+}
