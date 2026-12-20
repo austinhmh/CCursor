@@ -1291,6 +1291,54 @@ describe('request context ConnectRPC end-to-end', () => {
     await vi.waitFor(() => expect(upstreamCancelled).toBe(true))
   })
 
+  it('commits a turn cancelled while a client exec waits so the next request continues after its tool call', async () => {
+    const serializedArguments = JSON.stringify({ path: join(databaseDirectory, 'interrupted-read.txt') })
+    providerTransport.fetch.mockImplementation(async (endpoint: string, options: RequestInit) => {
+      recordProviderRequest(endpoint, options)
+      if (providerRequests.length === 1) {
+        return createProviderResponse([
+          { type: 'response.output_item.added', item: { type: 'function_call', id: 'fc_interrupted_1', call_id: 'call_interrupted_1', name: 'Read', arguments: '' } },
+          { type: 'response.function_call_arguments.delta', item_id: 'fc_interrupted_1', delta: serializedArguments },
+          { type: 'response.output_item.done', item: { type: 'function_call', id: 'fc_interrupted_1', call_id: 'call_interrupted_1', name: 'Read', arguments: serializedArguments } },
+          { type: 'response.completed', response: { status: 'completed', usage: { input_tokens: 100, output_tokens: 10 } } },
+        ])
+      }
+      return createTextProviderResponse('answered the follow-up')
+    })
+
+    const conversationId = randomUUID()
+    const clientBlobs = new Map<string, Uint8Array>()
+    const requestContext = createPushedContext({ rulesInfoComplete: true })
+    const interruptedFrames = await sendRun(createRunMessage({
+      conversationId,
+      messageId: 'interrupted-user',
+      text: 'Question interrupted while its tool waits',
+      requestContext,
+    }), {
+      messageAfterFrame: frame => frame.message.case === 'execServerMessage' && frame.message.value.message.case !== 'executeHookArgs'
+        ? createCancelMessage('new_message_submitted')
+        : undefined,
+    })
+    const interruptedState = acceptAndValidateClientFrames(interruptedFrames, clientBlobs)
+    expect(providerRequests).toHaveLength(1)
+
+    await sendRun(createRunMessage({
+      conversationId,
+      messageId: 'follow-up-user',
+      text: 'Follow-up after the interruption',
+      requestContext,
+      conversationState: interruptedState,
+    }), {
+      resolveBlob: identifier => clientBlobs.get(blobKey(identifier)),
+    })
+
+    expect(providerRequests).toHaveLength(2)
+    const followUpInput = JSON.stringify(providerRequests[1].input)
+    expect(followUpInput).toContain('Question interrupted while its tool waits')
+    expect(followUpInput).toContain('call_interrupted_1')
+    expect(followUpInput.lastIndexOf('call_interrupted_1')).toBeLessThan(followUpInput.indexOf('Follow-up after the interruption'))
+  })
+
   it('leaves the unchanged history as the checkpoint when summarize produces no token reduction', async () => {
     const conversationId = randomUUID()
     const clientBlobs = new Map<string, Uint8Array>()

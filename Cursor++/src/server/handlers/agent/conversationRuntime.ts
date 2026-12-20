@@ -876,6 +876,10 @@ export async function* handleConversationRun(
   let nextProviderRoundEarliestStart = 0
   let lastAssistantContent: LLMContentBlock[] | undefined
   let stepCounter = 0
+  // cancelAction 到达时连接仍在: 被中断的轮次必须走循环后的统一提交, 否则客户端退回本轮之前的历史,
+  // 上游 (如 magpie 常驻的 Claude Code) 已发出的 tool_use 永远等不到结果, 下一轮只能新开进程重放整段对话。
+  // 传输层已断开时没有接收方, 照旧直接结束
+  const canCommitCancelledTurn = (): boolean => !!session && isSessionCancelled(session) && !session.closed
 
   for (let round = 0; ; round++) {
     // 轮次边界的中断检查 —— 上一轮工具刚跑完时客户端可能已经中断,
@@ -886,7 +890,9 @@ export async function* handleConversationRun(
         round,
         reason: session.cancelledReason,
       }, '[CANCEL] run cancelled at round boundary')
-      return
+      if (!canCommitCancelledTurn())
+        return
+      break
     }
 
     if (nextProviderRoundEarliestStart > Date.now()) {
@@ -1144,7 +1150,9 @@ export async function* handleConversationRun(
           round,
           reason: session?.cancelledReason,
         }, '[CANCEL] LLM stream aborted by client')
-        return
+        if (!canCommitCancelledTurn())
+          return
+        break
       }
 
       // 关键: 不再往对话流 yield textDelta('[BYOK Error] ...') —— 那会让错误文本
@@ -1182,6 +1190,8 @@ export async function* handleConversationRun(
 
     logger.info({ round, toolCalls: pendingToolCalls.map(t => t.name) }, '[AGENT] processing tool calls')
     let flushedToolResults = 0
+    let roundTransitioned = false
+    const roundContext = route.createRoundContext()
     try {
       const assistantContent = roundAssistantBlocks
       lastAssistantContent = assistantContent
@@ -1189,7 +1199,6 @@ export async function* handleConversationRun(
       for (const blob of turnBlobs)
         yield cacheAndBuildKvBlob(++blobCounter, blob)
 
-      const roundContext = route.createRoundContext()
       const roundImageBlocks: LLMContentBlock[] = []
 
       const modeReminders: string[] = []
@@ -1242,6 +1251,7 @@ export async function* handleConversationRun(
         }, '[AGENT] tool results pending provider-state flush')
       }
       const transition = roundContext.transition(messages, assistantContent)
+      roundTransitioned = true
       flushedToolResults = transition.flushedToolResults;
 
       // Append only after all tool results, preserving provider tool-result adjacency.
@@ -1358,7 +1368,12 @@ export async function* handleConversationRun(
           execMessageId: e.execMessageId,
           error: e.message,
         }, '[AGENT] tool call wait aborted by client; ending current run')
-        return
+        if (!canCommitCancelledTurn())
+          return
+        // 尚未完成的工具没有结果, 下一次请求时由 repairConversationHistory 补中断占位结果
+        if (!roundTransitioned)
+          roundContext.transition(messages, roundAssistantBlocks)
+        break
       }
 
       // Tool call 抛错 (非用户 abort) —— 同样改为 throw ConnectError, 不再伪装
