@@ -1,0 +1,26 @@
+installer/src/agent-host-topology.js
+  s_1a3c3e63fd9a30::t_9d5849129c78ae 21-23
+installer/src/patch-inject.js
+  s_1a3c3e63fd9a30::t_71361e868d1ab0 166
+  s_1a3c3e63fd9a30::t_e3f4efdde08a44 203
+  s_1a3c3e63fd9a30::t_ee68dae22031b9 135-141,143
+installer/src/agent-host-topology.test.js
+  s_1a3c3e63fd9a30::t_8460efb901aad3 67-108
+  s_1a3c3e63fd9a30::t_c8fc0484f7c921 10
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "7d71c6c641cad2b5a60933b28668c0c1d5bfd051",
+  "prompts": {},
+  "sessions": {
+    "s_1a3c3e63fd9a30": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "cca75597-d22d-49ae-b175-52f8b7e76120",
+        "model": "model-syr9n5"
+      },
+      "human_author": "mi <mi@miMacBook-Pro.local>"
+    }
+  }
+}
