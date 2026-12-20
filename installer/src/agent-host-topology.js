@@ -18,7 +18,9 @@
  *   (扩展过滤器 cursorAgentHostEnabled), turn 回到本地 legacy 链路。
  *
  * 改写: 把赋值右侧交给 hook payload 的 __byokAgentHostTopology 决定 (见 patch-inject.js),
- * 仅「远端窗口 + BYOK 开」时返回 false; 本地窗口与 BYOK 关闭时原值不变。
+ * 仅「(远端窗口 或 Agents Window) + BYOK 开」时返回 false; 本地 IDE 窗口与 BYOK 关闭时原值不变。
+ * Agents Window 里该服务是整窗单例 (3.32.10: Ft(LT,…,0,1)), 本地根工作区算出的拓扑会原样用于
+ * 之后挂载的 Remote-SSH 工作区, 宿主窗口的 remoteAuthority 又恒为空, 所以只能按窗口类型整窗决定。
  *
  *   this._agentHostEnabled=RHS
  *   ⇒ this._agentHostEnabled=(globalThis.__byokAgentHostTopology?globalThis.__byokAgentHostTopology(RHS):RHS)
