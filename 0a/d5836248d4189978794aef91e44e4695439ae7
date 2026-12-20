@@ -1,0 +1,81 @@
+Cursor++/src/server/index.ts
+  s_b48a908ee5fbe0::t_6a7a6532c75b5a 396,398-402,404
+  s_b48a908ee5fbe0::t_32102b9304e203 16
+  s_b48a908ee5fbe0::t_17acb343189b28 403
+  s_b48a908ee5fbe0::t_2401bb5773d875 397
+  s_b48a908ee5fbe0::t_471c44a17cc5a7 218,221-230
+  s_b48a908ee5fbe0::t_bb72f943210406 219-220
+  s_b48a908ee5fbe0::t_da7d06da141779 405
+Cursor++/src/server/tests/turnUsage.test.ts
+  s_b48a908ee5fbe0::t_f0ea556aa21ca4 1-64
+Cursor++/src/server/database/turnUsage.ts
+  s_b48a908ee5fbe0::t_732169000f71e8 1-96
+Cursor++/src/server/handlers/llm/openai-responses.ts
+  s_b48a908ee5fbe0::t_3ad7f271598160 167-168
+  s_b48a908ee5fbe0::t_374b67e1b276f1 149
+  s_b48a908ee5fbe0::t_9e6db9b5d99be4 230
+installer/src/patch-turn-footer.test.js
+  s_b48a908ee5fbe0::t_fc3fba53e60e87 25,34
+  s_b48a908ee5fbe0::t_160a977b0d38db 1-24,26-33,35-42
+installer/src/install.js
+  s_b48a908ee5fbe0::t_09250cc468956c 97,101
+  s_b48a908ee5fbe0::t_f727d9642577e0 22
+  s_b48a908ee5fbe0::t_74afd651a26e0c 77
+installer/src/detect.js
+  s_b48a908ee5fbe0::t_9507bc64a80f82 99
+Cursor++/src/server/handlers/llm/types.ts
+  s_b48a908ee5fbe0::t_8f72c92b2029dd 45-46
+installer/src/patch-inject.js
+  s_b48a908ee5fbe0::t_25778a7960350c 220
+  s_a9014a2c1245af::t_8052991a45fb4d 227
+  s_b48a908ee5fbe0::t_a8c04f2233f124 223
+  s_b48a908ee5fbe0::t_e7677e4a711edb 221-222,224,226
+  s_b48a908ee5fbe0::t_63c4b9dc20eb58 225
+Cursor++/src/server/handlers/agent/conversationRuntime.ts
+  s_b48a908ee5fbe0::t_8daac487c2b346 1135-1136
+  s_b48a908ee5fbe0::t_8ecc0dc640cfcb 8
+  s_b48a908ee5fbe0::t_cba16822b38eba 1134
+  s_b48a908ee5fbe0::t_b7db996a7194e8 874,876,879,882-884,888
+  s_b48a908ee5fbe0::t_d0f33082f047d2 873,875,877-878,880-881,885-887
+  s_b48a908ee5fbe0::t_07c1f3fa5ad158 1003-1004,1008-1009
+Cursor++/src/server/tests/anthropicToolInputStream.test.ts
+  s_b48a908ee5fbe0::t_51b518c6cfbc43 62
+Cursor++/src/server/handlers/llm/anthropic.ts
+  s_b48a908ee5fbe0::t_a2c294d6baa2d2 174-175
+  s_b48a908ee5fbe0::t_96d8569ce8c7a3 241
+  s_b48a908ee5fbe0::t_b798f45d936d83 145
+installer/src/patch-turn-footer.js
+  s_b48a908ee5fbe0::t_fb12d603afdbf6 20-21
+  s_b48a908ee5fbe0::t_9dbbd39c6ef0b9 7
+  s_b48a908ee5fbe0::t_0d0e7b31ad7a1c 1,3-6,8-19,22-129
+  s_b48a908ee5fbe0::t_17dec6c5ea989e 2
+Cursor++/src/server/database/sqlite.ts
+  s_b48a908ee5fbe0::t_4ff06015e47595 327,330-332,337-338
+  s_b48a908ee5fbe0::t_5f980f595adb5c 328-329,333-336
+installer/src/uninstall.js
+  s_b48a908ee5fbe0::t_73f2043c2b35c8 71
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "0ad5836248d4189978794aef91e44e4695439ae7",
+  "prompts": {},
+  "sessions": {
+    "s_a9014a2c1245af": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "33e14cc6-6054-4d01-be7f-9c46688e6e66",
+        "model": "model-syr9n5"
+      },
+      "human_author": "mi <mi@miMacBook-Pro.local>"
+    },
+    "s_b48a908ee5fbe0": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "43117fd1-7132-4748-af8a-2f00184f7fbe",
+        "model": "model-syr9n5"
+      },
+      "human_author": "mi <mi@miMacBook-Pro.local>"
+    }
+  }
+}
