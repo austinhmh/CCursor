@@ -1,9 +1,34 @@
 import type { ProviderModel, ProvidersConfig } from '../data/defaults'
-import { expect, it } from 'vitest'
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll, beforeAll, expect, it, vi } from 'vitest'
 import { setProvidersForTests } from '../config/providersStore'
 import { isModelDefaultOn } from '../data/defaults'
 import { buildByokAvailableModels } from '../handlers/models/byokModelBuilder'
 import { handleGetDefaultModel } from '../services/core/AiService'
+
+// 指向临时文件, 不读取用户真实配置
+const configPaths = vi.hoisted(() => ({ routes: '', providers: '' }))
+vi.mock('../config/paths', async importOriginal => ({
+  ...await importOriginal<typeof import('../config/paths')>(),
+  getRoutesFilePath: () => configPaths.routes,
+  getProvidersFilePath: () => configPaths.providers,
+}))
+
+let configDirectory = ''
+
+beforeAll(() => {
+  configDirectory = mkdtempSync(join(tmpdir(), 'default-model-'))
+  configPaths.routes = join(configDirectory, 'routes.json')
+  configPaths.providers = join(configDirectory, 'providers.json')
+  for (const path of [configPaths.routes, configPaths.providers]) {
+    writeFileSync(path, '{}')
+    utimesSync(path, 1_000, 1_000)
+  }
+})
+
+afterAll(() => rmSync(configDirectory, { recursive: true, force: true }))
 
 /**
  * defaultOn 的判定口径 — AvailableModels 与 GetDefaultModel 必须一致。
@@ -81,4 +106,16 @@ it('never pushes a model that AvailableModels reports as off', async () => {
 
   expect(offInPicker).toEqual(['no-flag', 'explicitly-off'])
   expect(offInPicker).not.toContain(pushed)
+})
+
+it('only advances the push date when the config files change', async () => {
+  useProviders([model('enabled', { defaultOn: true })])
+  const readPushDate = async () => (await handleGetDefaultModel() as Record<string, unknown>).nextDefaultSetDate
+
+  expect(await readPushDate()).toBe('1000000')
+  expect(await readPushDate()).toBe('1000000')
+  utimesSync(configPaths.providers, 2_000, 2_000)
+  expect(await readPushDate()).toBe('2000000')
+  utimesSync(configPaths.routes, 3_000, 3_000)
+  expect(await readPushDate()).toBe('3000000')
 })

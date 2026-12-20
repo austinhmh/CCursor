@@ -24,6 +24,7 @@
  *   - 未列入白名单的方法: 不会到我们这里, 直通官方
  */
 import type { ConnectRouter } from '@connectrpc/connect'
+import { statSync } from 'node:fs'
 import { create } from '@bufbuild/protobuf'
 import {
   AiService,
@@ -38,6 +39,7 @@ import {
   removeKnowledgeItem,
   updateKnowledgeItem,
 } from '../../config/knowledgeBaseStore'
+import { getProvidersFilePath, getRoutesFilePath } from '../../config/paths'
 import { buildByokAvailableModels } from '../../handlers/models/byokModelBuilder'
 import { enabledModelEntries } from '../../handlers/models/requestedModelId'
 import { logger } from '../../logger'
@@ -84,6 +86,9 @@ async function handleAvailableModels() {
  * 客户端逻辑: nextDefaultSetDate > lastDefaultModelSetDate → setDefaultModel(model)
  * 返回空 {} = 不推送(客户端保留上次选择)。
  *
+ * 时间戳取配置文件修改时间: 切换 BYOK 或修改服务商后推送一次, 平时刷新不覆盖用户选择。
+ * 不能用 Date.now(), 它必然晚于客户端上次记录, 每次刷新都会把全局默认改回首个启用模型。
+ *
  * 候选集必须与 AvailableModels 下发的启用集一致 —— 都走 isModelDefaultOn,
  * 否则会把选择器里根本没启用的模型推成默认模型。
  */
@@ -94,11 +99,13 @@ export async function handleGetDefaultModel() {
   if (!first)
     return {}
   const thinkingModel = all.find(x => x.model.thinking)
+  const configChangedAt = Math.max(...[getRoutesFilePath(), getProvidersFilePath()]
+    .map(path => Math.floor(statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0)))
   return {
     model: first.model.id,
     thinkingModel: thinkingModel?.model.id ?? '',
     maxMode: false,
-    nextDefaultSetDate: String(Date.now()),
+    nextDefaultSetDate: String(configChangedAt),
   }
 }
 
