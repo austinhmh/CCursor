@@ -146,6 +146,7 @@ export class OpenAIResponsesProvider implements LLMProvider {
     // 跟踪活跃的 function_call items (item_id → { callId, name, hadDeltas })
     const activeCalls = new Map<string, { callId: string, name: string, hadDeltas: boolean }>()
     let sawToolCalls = false
+    let firstOutputAt: number | undefined
 
     for await (const event of stream) {
       switch (event.type) {
@@ -163,6 +164,8 @@ export class OpenAIResponsesProvider implements LLMProvider {
 
         // ── 工具调用 ──
         case 'response.output_item.added': {
+          // 内容不下发的 reasoning 项没有 delta, 只能以输出项开始为首 token
+          firstOutputAt ??= Date.now()
           const item = event.item
           if (item.type === 'function_call') {
             const itemId = item.id ?? item.call_id
@@ -224,6 +227,7 @@ export class OpenAIResponsesProvider implements LLMProvider {
               : r.status === 'incomplete'
                 ? 'max_tokens'
                 : 'end_turn',
+            firstOutputAt,
             usage: {
               inputTokens,
               outputTokens,

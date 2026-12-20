@@ -19,6 +19,7 @@ import { hasBackup } from './backup.js';
 import { isInjectCurrent, isInjectPatched, patchInject, refreshInjectPayload } from './patch-inject.js';
 import { patchIdleKiller } from './patch-idle-killer.js';
 import { patchTurnWorkTiming } from './patch-turn-timing.js';
+import { patchTurnFooter } from './patch-turn-footer.js';
 import { inspectAlwaysLocalPatch, patchAlwaysLocal } from './patch-always-local.js';
 import { getAgentHostBackupTargets, isAgentHostPatched, patchAgentHost } from './patch-agent-host.js';
 import { patchKatex } from './patch-katex.js';
@@ -73,6 +74,7 @@ export async function install() {
     // 后加的补丁不计入上面的完整安装判定, 否则已安装的环境会被带去完整重装
     patchIdleKiller(paths, info);
     patchTurnWorkTiming(paths, info);
+    patchTurnFooter(paths, info);
     ok('Already fully installed');
     info('To reinstall, run "ccursor uninstall" first');
     return;
@@ -92,10 +94,11 @@ export async function install() {
   // 2. 安装扩展
   installExtension(paths, info);
 
-  // 3. Inject renderer hook + disable idle extension host stop + whole-turn Worked for
+  // 3. Inject renderer hook + disable idle extension host stop + whole-turn Worked for + expanded turn footer
   patchInject(paths, info);
   patchIdleKiller(paths, info);
   patchTurnWorkTiming(paths, info);
+  patchTurnFooter(paths, info);
 
   // 4. Always-local + sig bypass
   patchAlwaysLocal(paths, info);

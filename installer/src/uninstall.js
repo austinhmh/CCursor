@@ -68,7 +68,7 @@ export async function uninstall() {
 
   // 5. 倒序恢复 inject 组 (glass → desktop → product.json, checksum 正确还原)
   info('Restoring inject patches...');
-  for (const file of [paths.productJson, paths.glassJs, paths.workbenchJs]) {
+  for (const file of [paths.productJson, paths.uiJs, paths.glassJs, paths.workbenchJs]) {
     if (restoreBackup(file, 'inject', info)) restored++;
   }
 

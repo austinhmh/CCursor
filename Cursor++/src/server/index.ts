@@ -13,6 +13,7 @@ import { getBuildIdentityStatus } from './buildIdentity'
 import { ensureProvidersFile } from './config/providersStore'
 import { ensureRoutesFile, loadRoutes, requestByokMode } from './config/routesStore'
 import { closeAgentDatabase, initDatabase } from './database/sqlite'
+import { loadTurnUsages, onTurnUsageUpdate } from './database/turnUsage'
 import { listUnexpiredPromptCacheExpiries, onPromptCacheRefresh } from './handlers/llm/promptCacheExpiry'
 import { enterWindowContext, logger, setLogBroadcast, setLogPush, setLogSubscriberCheck } from './logger'
 import { initRuntimeConfig } from './runtime-config'
@@ -214,6 +215,19 @@ onPromptCacheRefresh((expiry) => {
   }
 })
 
+// 页脚用量由 renderer 按用户气泡 id 自行匹配，所以广播给所有窗口
+onTurnUsageUpdate((usage) => {
+  const data = `event: turn-usage\ndata: ${JSON.stringify(usage)}\n\n`
+  for (const reply of refreshEventStreams) {
+    try {
+      reply.raw.write(data)
+    }
+    catch {
+      refreshEventStreams.delete(reply)
+    }
+  }
+})
+
 export interface StartServerOptions extends RuntimeConfigInit {}
 
 export async function startServer(opts: StartServerOptions): Promise<{ host: string, port: number }> {
@@ -378,6 +392,16 @@ export async function startServer(opts: StartServerOptions): Promise<{ host: str
     return applyRestByokRequest(body.byokMode, `rest:${typeof body.source === 'string' ? body.source : 'mode'}`)
   })
   server.post('/byok/toggle', async () => applyRestByokRequest('toggle', 'rest:toggle'))
+
+  // 页脚首次出现时批量查询已持久化的用量，只返回有记录的轮次
+  server.post('/byok/turn-usage', async (req, reply) => {
+    const turnIds = (req.body as { turnIds?: unknown } | null)?.turnIds
+    if (!Array.isArray(turnIds) || turnIds.length > 200 || !turnIds.every(turnId => typeof turnId === 'string')) {
+      reply.code(400)
+      return { error: 'turnIds must be an array of at most 200 strings' }
+    }
+    return { usages: await loadTurnUsages(turnIds) }
+  })
 
   // Fake auth endpoints
   server.get('/health', async () => ({

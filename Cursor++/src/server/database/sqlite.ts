@@ -324,6 +324,18 @@ async function initializeSchema(database: AsyncDatabase): Promise<void> {
 
     CREATE INDEX IF NOT EXISTS idx_conversation_summaries_lookup
       ON conversation_summaries(conversation_id, kind, updated_at DESC);
+
+    -- turn_id 是用户气泡的 bubbleId, 其余为整轮累计值; timed_*、ttft、generation 只含能计时的请求
+    CREATE TABLE IF NOT EXISTS turn_usage (
+      turn_id TEXT PRIMARY KEY,
+      cache_read_tokens INTEGER NOT NULL,
+      cache_write_tokens INTEGER NOT NULL,
+      timed_request_count INTEGER NOT NULL,
+      ttft_total_ms INTEGER NOT NULL,
+      timed_output_tokens INTEGER NOT NULL,
+      generation_total_ms INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
   `)
 
   // ── Schema 迁移: conversation_checkpoints 新增 kind 列 ──

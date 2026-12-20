@@ -96,6 +96,7 @@ function buildPaths(appRoot) {
     hasGlass,
     workbenchJs: join(appRoot, 'out', 'vs', 'workbench', 'workbench.desktop.main.js'),
     glassJs: join(appRoot, 'out', 'vs', 'workbench', 'workbench.glass.main.js'),
+    uiJs: join(appRoot, 'out', 'vs', 'workbench', 'workbench.anysphere-ui.js'),
     alwaysLocalMain: join(appRoot, 'extensions', 'cursor-always-local', 'dist', 'main.js'),
     agentHostDist: join(appRoot, 'extensions', 'cursor-agent-host', 'dist'),
     agentHostMain: join(appRoot, 'extensions', 'cursor-agent-host', 'dist', 'main.js'),

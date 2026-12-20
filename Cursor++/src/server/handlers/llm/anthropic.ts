@@ -142,6 +142,7 @@ export class AnthropicProvider implements LLMProvider {
         // 与 MessageStream 的合并方式一致: message_start 给出初始用量, message_delta 里的 usage 是累计值
         const usage = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
         let messageStartedAt: number | undefined;
+        let firstOutputAt: number | undefined;
         let promptCacheRefreshRecorded = false;
         let stopReason: string | null = null;
 
@@ -170,6 +171,8 @@ export class AnthropicProvider implements LLMProvider {
                     break;
                 }
                 case 'content_block_start': {
+                    // 内容不下发的 thinking 块没有 delta, 只能以块开始为首 token
+                    firstOutputAt ??= Date.now();
                     const block = event.content_block;
                     if (block.type === 'tool_use') {
                         contentBlocks.set(event.index, { type: block.type, id: block.id, name: block.name });
@@ -235,6 +238,7 @@ export class AnthropicProvider implements LLMProvider {
         yield {
             type: 'done',
             stopReason: stopReason ?? 'end_turn',
+            firstOutputAt,
             usage: {
                 inputTokens: totalInputTokens, // Downstream consumers receive the complete prompt size.
                 outputTokens: usage.output_tokens,

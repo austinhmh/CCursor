@@ -5,6 +5,7 @@ import type { ParsedRunRequest } from './protocol'
 import type { AgentSession } from './session'
 import type { ToolCallInfo } from './tools'
 import { clearDraftCheckpoint, persistConversationCheckpoint } from '../../database/checkpoints'
+import { addRequestToTurnUsage, emptyTurnUsage, loadTurnUsages, recordTurnUsage } from '../../database/turnUsage'
 import { logger } from '../../logger'
 import { resolveProviderRuntime } from '../llm'
 import { decodeBlob } from './blob'
@@ -869,6 +870,22 @@ export async function* handleConversationRun(
   logger.info(`[AGENT] → [${route.providerName}/${route.model}] "${userPreview}" (${messages.length} msgs)`)
 
   const usageTotals = emptyUsageTotals()
+  const runTurnId = activeTurn?.requestId ?? syntheticUserMessageId
+  let usageTurnId = runTurnId
+  // 客户端为后台完成消息另建 UUID 气泡, 服务端的 ID 匹配不上, 所以归到之前最近的真实用户轮次
+  for (let turnIndex = parsed.historyTurnBlobIds.length - 1; usageTurnId.startsWith('background-completion-') && turnIndex >= 0; turnIndex--) {
+    const historyTurnBlobId = parsed.historyTurnBlobIds[turnIndex]!
+    await warmupBlobsAsync([historyTurnBlobId])
+    usageTurnId = readTurnBaseline(historyTurnBlobId)?.requestId ?? usageTurnId
+  }
+  // 仅续接同一轮 (resume / 后台完成) 时叠加已有用量, 重发消息从 0 计
+  const recordedTurnUsage = parsed.isResume || usageTurnId !== runTurnId
+    ? (await loadTurnUsages([usageTurnId]).catch((error) => {
+        logger.warn({ error: (error as Error).message }, '[USAGE] failed to load turn usage')
+        return []
+      }))[0]
+    : undefined
+  const turnUsage = recordedTurnUsage ?? emptyTurnUsage(usageTurnId)
   let usedTokensEstimate = Math.max(
     parsed.historyTokenDetails?.usedTokens ?? 0,
     estimateMessagesTokens(messages),
@@ -983,9 +1000,13 @@ export async function* handleConversationRun(
         llmVisibleMcpToolsCount: llmVisibleMcpTools.length,
       }, '[AGENT] prepared provider conversation')
 
+      const requestStartedAt = Date.now()
+      let firstContentAt: number | undefined
       const llmStream = route.streamPreparedRequest(preparedRequest, roundUpstreamAbortController.signal)
 
       const translatedFrames = translateStream(llmStream, String(++stepCounter), (event) => {
+        if (event.type !== 'done')
+          firstContentAt ??= Date.now()
         switch (event.type) {
           case 'thinking_delta':
             currentThinking += event.text
@@ -1110,6 +1131,9 @@ export async function* handleConversationRun(
               currentText,
             }))
             Object.assign(usageTotals, addUsage(usageTotals, event.usage))
+            // 每次请求结束即写, 被中断的轮次也保留已完成部分
+            addRequestToTurnUsage(turnUsage, event.usage, requestStartedAt, event.firstOutputAt ?? firstContentAt)
+            recordTurnUsage(turnUsage).catch(error => logger.warn({ error: (error as Error).message }, '[USAGE] failed to record turn usage'))
             // 上下文占用以最新一轮的真实用量为准: 中转网关重试时可能把多次请求的用量累加后返回,
             // 取 max 会让这种虚高值连同客户端回传的 tokenDetails 一直保留; provider 没返回输入用量时才沿用已有估算
             usedTokensEstimate = event.usage.inputTokens > 0

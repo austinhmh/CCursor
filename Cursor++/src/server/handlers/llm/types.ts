@@ -42,7 +42,8 @@ export type LLMStreamEvent
     | { type: 'tool_use_start', id: string, name: string }
     | { type: 'tool_use_delta', id: string, input: string }
     | { type: 'tool_use_done', id: string, arguments?: string }
-    | { type: 'done', usage: LLMUsage, stopReason: 'end_turn' | 'tool_use' | 'max_tokens' | string }
+    // firstOutputAt 是模型开始输出的时刻 (含内容不下发的思考); 缺省时由消费方取首个可见事件
+    | { type: 'done', usage: LLMUsage, stopReason: 'end_turn' | 'tool_use' | 'max_tokens' | string, firstOutputAt?: number }
 
 /** Token 用量 */
 export interface LLMUsage {

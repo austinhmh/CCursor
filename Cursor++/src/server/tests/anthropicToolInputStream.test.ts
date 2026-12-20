@@ -59,6 +59,7 @@ it('streams tool input with invalid JSON escapes instead of failing the whole re
     {
       type: 'done',
       stopReason: 'tool_use',
+      firstOutputAt: expect.any(Number),
       usage: { inputTokens: 352, outputTokens: 25, cacheReadTokens: 300, cacheWriteTokens: 40 },
     },
   ])
