@@ -1,0 +1,27 @@
+Cursor++/src/server/services/core/AiService.ts
+  s_b48a908ee5fbe0::t_c10d28e10170db 89-91
+  s_b48a908ee5fbe0::t_99f0c466897c58 27
+  s_b48a908ee5fbe0::t_a81d1f4f887ec5 108
+  s_b48a908ee5fbe0::t_a62b11374bf9aa 42
+  s_b48a908ee5fbe0::t_07a3c4c3446ced 102-103
+Cursor++/src/server/tests/defaultModelSelection.test.ts
+  s_b48a908ee5fbe0::t_69f85d3a824b09 110-120
+  s_b48a908ee5fbe0::t_470be89242b21d 2-5
+  s_b48a908ee5fbe0::t_b3c216c34c349e 11-32,121
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "dd1f1873c2a170cd66fbf14ee46c17e2642a7392",
+  "prompts": {},
+  "sessions": {
+    "s_b48a908ee5fbe0": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "43117fd1-7132-4748-af8a-2f00184f7fbe",
+        "model": "model-syr9n5"
+      },
+      "human_author": "mi <mi@miMacBook-Pro.local>"
+    }
+  }
+}
