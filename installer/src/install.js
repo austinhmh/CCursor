@@ -20,6 +20,7 @@ import { isInjectCurrent, isInjectPatched, patchInject, refreshInjectPayload } f
 import { patchIdleKiller } from './patch-idle-killer.js';
 import { patchTurnWorkTiming } from './patch-turn-timing.js';
 import { patchTurnFooter } from './patch-turn-footer.js';
+import { patchComposerChatRef } from './patch-composer-chat-ref.js';
 import { inspectAlwaysLocalPatch, patchAlwaysLocal } from './patch-always-local.js';
 import { getAgentHostBackupTargets, isAgentHostPatched, patchAgentHost } from './patch-agent-host.js';
 import { patchKatex } from './patch-katex.js';
@@ -75,6 +76,7 @@ export async function install() {
     patchIdleKiller(paths, info);
     patchTurnWorkTiming(paths, info);
     patchTurnFooter(paths, info);
+    patchComposerChatRef(paths, info);
     ok('Already fully installed');
     info('To reinstall, run "ccursor uninstall" first');
     return;
@@ -99,6 +101,7 @@ export async function install() {
   patchIdleKiller(paths, info);
   patchTurnWorkTiming(paths, info);
   patchTurnFooter(paths, info);
+  patchComposerChatRef(paths, info);
 
   // 4. Always-local + sig bypass
   patchAlwaysLocal(paths, info);
