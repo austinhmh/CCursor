@@ -1,0 +1,25 @@
+installer/src/patch-edit-model.test.js
+  s_b48a908ee5fbe0::t_75748b7dfcbddd 1-34
+installer/src/patch-edit-model.js
+  s_b48a908ee5fbe0::t_271aa921c64082 1-77
+installer/src/install.js
+  s_b48a908ee5fbe0::t_67ee21a98799da 24
+  s_b48a908ee5fbe0::t_1de94ab0b9a4af 107
+  s_b48a908ee5fbe0::t_8890ebc6b0b03d 81
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "1549eadbc0c60f11e664d061a80de27252ca0c5d",
+  "prompts": {},
+  "sessions": {
+    "s_b48a908ee5fbe0": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "43117fd1-7132-4748-af8a-2f00184f7fbe",
+        "model": "model-syr9n5"
+      },
+      "human_author": "mi <mi@miMacBook-Pro.local>"
+    }
+  }
+}
