@@ -1,0 +1,28 @@
+installer/src/patch-composer-chat-ref.test.js
+  s_a9014a2c1245af::t_3db96c1a0ef175 1-25
+installer/src/patch-inject.js
+  s_a9014a2c1245af::t_8052991a45fb4d 228-235
+  s_a9014a2c1245af::t_7d33fbf314ea29 227
+installer/src/install.js
+  s_a9014a2c1245af::t_afc43d386356f5 79
+  s_a9014a2c1245af::t_68d6a6d44087c6 23
+  s_a9014a2c1245af::t_11afaee57bbdad 104
+installer/src/patch-composer-chat-ref.js
+  s_a9014a2c1245af::t_89ba63d6572411 1-80
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "ae9684cafeb57577a8fbb4d581c48e7e4225e8e0",
+  "prompts": {},
+  "sessions": {
+    "s_a9014a2c1245af": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "33e14cc6-6054-4d01-be7f-9c46688e6e66",
+        "model": "model-syr9n5"
+      },
+      "human_author": "mi <mi@miMacBook-Pro.local>"
+    }
+  }
+}
